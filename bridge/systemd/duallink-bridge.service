@@ -4,6 +4,7 @@
 #           sudo systemctl daemon-reload && sudo systemctl enable --now duallink-bridge
 #
 # --link wifi=serial:/dev/ttyTHS1:921600   Pixhawk TELEM2 (MAV_1_CONFIG=TELEM2, MAV_1_MODE=Onboard)
+# --link wifi=serial:/dev/ttyACM0:115200   or Pixhawk USB (prefer /dev/serial/by-id/...; baud ignored)
 # --forward wifi=udpout:127.0.0.1:14560    share the Pixhawk with other onboard software
 #                                          (that program listens on udpin:0.0.0.0:14560)
 # --tiles /home/USER/gcs_tiles             offline map tiles for the GCS

@@ -4,7 +4,7 @@
 
 | | Wi-Fi path | RF path |
 |---|---|---|
-| Autopilot port | TELEM2 → companion computer | TELEM1 → RC air unit (H12 receiver) |
+| Autopilot port | TELEM2 (or USB) → companion computer | TELEM1 → RC air unit (H12 receiver) |
 | Carrier | Wi-Fi / Ethernet (IP) | the H12's 2.4 GHz radio link (shared with RC) |
 | Bridge runs on | companion computer (Jetson, Pi, ...) | the H12 handset (Termux) |
 | Bandwidth | high (Mbit/s) | low (typically 57 600 baud ≈ 5–6 KB/s) |
@@ -33,8 +33,13 @@ ArduPilot: `SERIAL1_PROTOCOL=2` at the air unit's baud, `SERIAL2_PROTOCOL=2` at
 ## Companion computer (Wi-Fi bridge)
 
 ```bash
-python3 bridge/duallink_bridge.py --name drone-wifi --link wifi=serial:/dev/ttyTHS1:921600 --tiles ~/gcs_tiles
+python3 bridge/duallink_bridge.py --name drone-wifi --link wifi=serial:/dev/ttyTHS1:921600 --tiles ~/gcs_tiles   # TELEM2 UART
+python3 bridge/duallink_bridge.py --name drone-wifi --link wifi=serial:/dev/ttyACM0:115200 --tiles ~/gcs_tiles   # or Pixhawk USB
 ```
+
+* **Pixhawk connection:** TELEM2 UART or USB. Wiring, autopilot settings and
+  USB caveats are in the README section "Connecting the companion computer to
+  the Pixhawk".
 
 * **Network:** the H12 must reach the companion over IP. Either the companion
   runs a Wi-Fi access point (e.g. `nmcli device wifi hotspot ...`, which gives

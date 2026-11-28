@@ -71,9 +71,11 @@ scripts/run_sitl_demo.sh
 # open http://localhost:8765/?bridge=localhost:8766   then kill the wifi bridge to watch the failover
 ```
 
-**On the drone (companion computer, Wi-Fi path):**
+**On the drone (companion computer, Wi-Fi path):** connect the companion
+computer to the Pixhawk (UART or USB, see the next section), then
 ```bash
-python3 bridge/duallink_bridge.py --link wifi=serial:/dev/ttyTHS1:921600 --tiles ~/gcs_tiles
+python3 bridge/duallink_bridge.py --link wifi=serial:/dev/ttyTHS1:921600 --tiles ~/gcs_tiles   # TELEM2 UART
+python3 bridge/duallink_bridge.py --link wifi=serial:/dev/ttyACM0:115200 --tiles ~/gcs_tiles   # or USB
 # or install bridge/systemd/duallink-bridge.service
 ```
 
@@ -87,6 +89,122 @@ open `http://localhost:8765/`.
 
 Requirements: Python ≥ 3.8 with `websockets>=13` (plus `pyserial` for serial
 links). The web app is static files: no Node or build.
+
+## Connecting the companion computer to the Pixhawk
+
+The companion (offboard) computer, for example a Jetson Orin Nano or a
+Raspberry Pi, talks MAVLink to the Pixhawk over **either** of two
+connections. Both carry the same MAVLink; the bridge only needs the device
+name and baud rate.
+
+```mermaid
+flowchart LR
+  subgraph A["Option A: TELEM2 serial (recommended for flight)"]
+    P1["Pixhawk TELEM2<br/>TX RX GND"] -- "3.3 V UART<br/>TX→RX, RX→TX, GND" --- J1["Jetson 40-pin UART<br/>pin 8 TX, 10 RX, 6 GND<br/>/dev/ttyTHS1"]
+  end
+  subgraph B["Option B: USB"]
+    P2["Pixhawk USB-C"] -- "USB cable" --- J2["Companion USB port<br/>/dev/ttyACM0"]
+  end
+```
+
+### Option A: TELEM2 serial (UART)
+
+**Wiring.** Pixhawk TELEM2 to the companion's UART, crossed: Pixhawk TX →
+companion RX, Pixhawk RX → companion TX, GND → GND. Do **not** connect the 5 V
+pin. On a Pixhawk 6X, TELEM2 is a 6-pin JST-GH: 1 = 5 V (leave unconnected),
+2 = TX, 3 = RX, 4 = CTS, 5 = RTS, 6 = GND. Both sides use 3.3 V logic, so no
+level shifter is needed. A USB-to-UART adapter (FTDI/CP2102, 3.3 V) also
+works and appears as `/dev/ttyUSB0`.
+
+**Autopilot settings** (once, with QGroundControl or this GCS):
+
+| PX4 | ArduPilot |
+|---|---|
+| `MAV_1_CONFIG` = TELEM 2 (102) | `SERIAL2_PROTOCOL` = 2 (MAVLink 2) |
+| `MAV_1_MODE` = Onboard | `SERIAL2_BAUD` = 921 |
+| `SER_TEL2_BAUD` = 921600 | |
+
+Reboot the autopilot after changing these.
+
+**Companion settings.** On a Jetson, free the UART from the serial console and
+allow your user to open it:
+```bash
+sudo systemctl disable --now nvgetty   # only if the UART is used by the console
+sudo usermod -aG dialout $USER         # log out and back in afterwards
+ls /dev/ttyTHS*                        # Orin Nano 40-pin UART is usually /dev/ttyTHS1
+```
+
+**Run:**
+```bash
+python3 bridge/duallink_bridge.py --name drone-wifi --link wifi=serial:/dev/ttyTHS1:921600
+```
+
+### Option B: USB
+
+Connect the Pixhawk's USB-C port to a USB port on the companion. The Pixhawk
+appears as a USB serial device (CDC ACM), normally `/dev/ttyACM0`, and starts
+MAVLink on it automatically. The baud rate is ignored over USB, so any value
+works.
+
+**Autopilot settings.**
+* PX4: `SYS_USB_AUTO` = 2 (MAVLink), if that parameter exists on your
+  firmware. If PX4 refuses to arm with a "USB connected" message, the USB check
+  can be disabled with `CBRK_USB_CHK` = 197848. Only do that for a companion
+  computer that stays connected in flight.
+* ArduPilot: USB is `SERIAL0` and uses MAVLink by default.
+
+**Companion settings.** Use the stable by-id name so the device does not change
+when other USB devices are plugged in:
+```bash
+sudo usermod -aG dialout $USER
+ls /dev/serial/by-id/     # e.g. usb-Auterion_PX4_FMU_v6X.x_0-if00
+```
+
+**Run:**
+```bash
+python3 bridge/duallink_bridge.py --name drone-wifi --link wifi=serial:/dev/serial/by-id/usb-Auterion_PX4_FMU_v6X.x_0-if00:115200
+# or simply: --link wifi=serial:/dev/ttyACM0:115200
+```
+
+**USB caveats for flight:**
+* A USB connector can work loose under vibration. Secure the cable, or use TELEM2.
+* The Pixhawk is also powered over USB. Keep the power module connected as the
+  main supply; USB power alone is not enough for flight.
+* If the Pixhawk reboots, the USB device disappears for a moment. The bridge
+  reopens it automatically.
+
+### Not sure which port or baud?
+```bash
+python3 bridge/duallink_bridge.py --probe
+```
+This scans the serial ports (`/dev/ttyTHS*`, `/dev/ttyACM*`, `/dev/ttyUSB*`, ...)
+at common baud rates and lists every port where it sees valid MAVLink
+heartbeats, with the exact `--link` argument to use. You can also let the
+bridge find the port each time it starts: `--link wifi=serial:auto:921600`.
+
+### Sharing the Pixhawk connection with other onboard software
+Only one program can open the serial or USB port. If another program on the
+companion also needs MAVLink (for example the Aerial-Terrain-Mapper onboard
+software), let the bridge share the port:
+```bash
+python3 bridge/duallink_bridge.py --link wifi=serial:/dev/ttyACM0:115200 --forward wifi=udpout:127.0.0.1:14560
+```
+Point the other program at `udpin:0.0.0.0:14560`.
+
+### Run the GCS
+1. Start the bridge on the companion (command above, or as a service:
+   `bridge/systemd/duallink-bridge.service`). Edit the `--link` line for UART
+   or USB.
+2. It prints the addresses it serves, e.g. `GCS: http://192.168.50.1:8765/`.
+3. Open that address in the browser of a device on the same network: the H12,
+   a laptop or a tablet. The status bar shows the **wifi** link with its
+   round-trip time, and the vehicle's flight mode.
+4. If the H12 also runs the radio bridge (see [docs/dual_link.md](docs/dual_link.md)),
+   open `http://127.0.0.1:8765/?bridge=<companion-ip>:8765` instead. Both links
+   then appear, and the GCS fails over between them automatically.
+
+If the link chip shows **link error**, tap it: the Links page shows the
+bridge's message, for example a missing or busy serial port.
 
 ## Verified
 
