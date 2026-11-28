@@ -37,7 +37,7 @@ done
 for i in $(ls /sys/class/net | grep -E '^wl' || true); do iw dev "$i" set power_save off 2>/dev/null || true; done
 # Realtek RTL8822CE (Orin Nano devkit M.2 card): the driver has its own power
 # management that adds 100-500 ms of latency; takes effect after a reboot.
-if lsmod | grep -q '^rtl8822ce'; then
+if grep -q '^rtl8822ce ' /proc/modules; then
   echo 'options rtl8822ce rtw_power_mgnt=0 rtw_enusbss=0 rtw_ips_mode=0' > /etc/modprobe.d/rtl8822ce-latency.conf
   echo "rtl8822ce: driver power management disabled (active after reboot)"
 fi
