@@ -300,53 +300,98 @@ canvas.chart { width: 100%; height: 180px; display: block; background: var(--bg)
   #nav a span { font-size: 10px; }
 }
 
-/* ------------------------------------------------------------------ small screens
-   Skydroid H12-class handsets: 1080p panel at device-pixel-ratio ~3 gives a
-   CSS viewport around 640 x 360 in landscape. */
-@media (max-width: 760px), (max-height: 430px) {
-  :root { --tb: 44px; --nav: 52px; --touch: 40px; }
-  html, body { font-size: 13px; }
-  .tb-brand { display: none; }
-  .tb-chip { padding: 0 8px; min-width: 0; }
-  .tb-chip .ico { width: 16px; height: 16px; margin-right: 4px; }
-  .tb-chip .l { display: none; }          /* icons + colour identify the chips; values stay */
-  #toolbar > .row { flex: 0 0 auto; }
-  .tb-chip .v { font-size: 13px; }
-  .tb-mode { min-width: 96px; }
-  #nav a { min-height: 50px; }
-  #nav a span { display: none; }
-  #nav a .ico { width: 22px; height: 22px; margin: 0; }
-  /* two columns so all ten actions fit a 360 px tall screen */
-  .fly-actions { top: 6px; left: 6px; display: grid; grid-template-columns: 56px 56px; grid-gap: 3px; }
-  .fly-actions .btn { width: 56px; min-height: 40px; font-size: 9px; margin: 0; }
-  .fly-actions .btn .ico { width: 17px; height: 17px; margin-bottom: 1px; }
-  .fly-values { top: 6px; right: 6px; width: 196px; }
-  .fly-values .val { padding: 4px 7px; }
-  .fly-values .val .v { font-size: 14px; }
-  .fly-values .val:nth-child(n+7) { display: none; }
-  .fly-values .panel-h { padding: 2px 8px; }
-  .fly-hud { left: 128px; bottom: 6px; width: 220px; height: 136px; }
-  .fly-msgs { display: none; }
-  .fly-progress { top: 6px; min-width: 180px; padding: 4px 10px; }
-  .plan-tools { top: 6px; left: 6px; }
-  .plan-tools .btn { width: 56px; min-height: 40px; font-size: 9px; margin-bottom: 3px; }
-  .plan-side { width: 280px; }
-  .plan-side .foot { padding: 4px; }
-  .plan-side .foot .btn { font-size: 0; min-height: 36px; padding: 0 9px; margin: 2px; }   /* icon-only buttons */
-  .plan-side .foot .btn .ico { margin: 0; }
-  .plan-side .foot .row > * + * { margin-left: 0; }
-  .plan-stats { display: none; }
-  .page { padding: 8px; }
-  .cards { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); grid-gap: 8px; }
-  .card { padding: 10px; }
-  .tabs button { padding: 0 10px; }
-  .param-groups { width: 140px; flex-basis: 140px; }
-  .inspector .list { width: 180px; }
-  #toasts { width: 260px; bottom: 6px; left: calc(var(--nav) + 6px); }
-  .slide-panel { bottom: 6px; padding: 10px; }
-  .slide-track { height: 50px; }
-  .slide-knob { height: 40px; }
-  .slide-label { line-height: 46px; }
-  .modal { max-height: 96%; }
-}
+/* ------------------------------------------------------------------ compact layout
+   body.compact (Settings → General → Layout; automatic below 900 x 500).
+   Skydroid H12-class handsets: a 1080p panel at device-pixel-ratio ~3 is a
+   640 x 360 CSS viewport, ~640 x 300 with Chrome's address bar. Every pixel of
+   map counts: one thin toolbar, a thin icon rail, a single action column. */
+.fly-hud-show { display: none; }
+.fly-ticker { display: none; }
+.map-layers-btn { display: flex !important; align-items: center; justify-content: center; }
+.map-layers-btn .ico { width: 18px; height: 18px; color: #222; }
+.tb-fs { display: none; }
+.compact { --tb: 36px; --nav: 42px; --touch: 38px; }
+.compact, .compact body { font-size: 13px; }
+.compact .tb-brand, .compact #tb-time, .compact #tb-rc { display: none; }
+.compact .tb-fs { display: flex; }
+.compact .tb-chip { padding: 0 7px; min-width: 0; }
+.compact .tb-chip .ico { width: 15px; height: 15px; margin-right: 4px; }
+.compact .tb-chip .l { display: none; }          /* icons + colour identify the chips; values stay */
+.compact #toolbar > .row { flex: 0 0 auto; }
+.compact .tb-chip .v { font-size: 13px; }
+.compact .tb-mode { min-width: 0; }
+.compact .qbar { height: 12px; margin-left: 3px; }
+.compact .qbar i { width: 3px; }
+.compact .badge { top: 1px; right: 0; min-width: 15px; height: 15px; line-height: 15px; font-size: 10px; }
+.compact #nav a { min-height: 44px; border-left-width: 2px; }
+.compact #nav a span { display: none; }
+.compact #nav a .ico { width: 20px; height: 20px; margin: 0; }
+/* FLY: one column of essentials (rest under "More"), Kill last */
+.compact .fly-actions { top: 4px; left: 4px; bottom: auto; display: flex; flex-direction: column; }
+.compact .fly-actions .btn { width: 50px; min-height: 0; height: 33px; font-size: 9.5px; line-height: 1; margin: 0 0 2px; padding: 2px;
+  border-radius: 7px; }
+.compact .fly-actions .btn .ico { width: 17px; height: 17px; margin: 0 0 2px; }
+.compact .fly-actions .btn.kill { margin-top: 3px; border-color: var(--bad); }
+.compact .more-actions { display: grid; grid-template-columns: 1fr 1fr; grid-gap: 8px; }
+.compact .more-actions .btn { justify-content: flex-start; }
+.compact .fly-values { top: 4px; right: 4px; width: 172px; cursor: pointer; }
+.compact .fly-values .panel-h { display: none; }
+.compact .fly-values .val { padding: 2px 6px 3px; }
+.compact .fly-values .val .l { font-size: 8.5px; letter-spacing: .3px; white-space: nowrap; overflow: hidden; }
+.compact .fly-values .val .v { font-size: 14px; line-height: 1.15; white-space: nowrap; }
+.compact .fly-values .val:nth-last-child(-n+2) { border-bottom: 0; }
+.compact .fly-hud { left: 60px; bottom: 4px; width: 200px; height: 118px; cursor: pointer; }
+.compact .fly-hud-show { display: inline-flex; position: absolute; left: 60px; bottom: 6px; width: 38px; min-height: 38px;
+  background: var(--panel); box-shadow: var(--shadow); }
+.compact .fly-hud-show.hidden { display: none; }
+.compact .fly-msgs { display: none; }
+.compact .fly-ticker { display: block; position: absolute; top: 4px; left: 60px; right: 182px; margin: 0; padding: 3px 8px;
+  font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--panel); cursor: pointer; }
+.compact .fly-ticker.hidden { display: none; }
+.compact .fly-progress { top: 30px; min-width: 160px; padding: 3px 8px; font-size: 12px; }
+.compact .guided-hint { bottom: 8px; padding: 6px 10px; font-size: 12px; }
+.compact .leaflet-control-zoom { display: none; }                /* pinch to zoom */
+.compact .leaflet-bottom.leaflet-right .leaflet-control { margin: 0 4px 4px 0; }
+.compact .leaflet-control-scale-line { font-size: 9px; padding: 0 3px; }
+/* PLAN */
+.compact .plan-tools { top: 4px; left: 4px; }
+.compact .plan-tools .btn { width: 50px; min-height: 0; height: 38px; font-size: 9px; margin-bottom: 3px; padding: 2px; }
+.compact .plan-tools .btn .ico { width: 17px; height: 17px; margin: 0 0 2px; }
+.compact .plan-side { width: 260px; }
+.compact .plan-side .tabs button { min-height: 34px; padding: 0 8px; font-size: 12px; }
+.compact .plan-side .foot { padding: 3px; }
+.compact .plan-side .foot .btn { font-size: 0; min-height: 34px; padding: 0 8px; margin: 2px; }   /* icon-only buttons */
+.compact .plan-side .foot .btn .ico { margin: 0; }
+.compact .plan-side .foot .row > * + * { margin-left: 0; }
+.compact .item-h { padding: 5px 8px; }
+.compact .item-b { padding: 2px 8px 8px 12px; }
+.compact .plan-stats { display: none; }
+/* pages */
+.compact .page { padding: 6px; }
+.compact .page h1 { font-size: 16px; margin-bottom: 8px; }
+.compact .cards { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); grid-gap: 6px; }
+.compact .card { padding: 8px; }
+.compact .card h3 { font-size: 14px; margin-bottom: 6px; }
+.compact .tabs button { min-height: 34px; padding: 0 9px; font-size: 12px; }
+.compact .tabs button .ico { width: 16px; height: 16px; }
+.compact .param-groups { width: 130px; flex-basis: 130px; }
+.compact .param-layout { height: calc(100vh - var(--tb) - 90px); }
+.compact .inspector .list { width: 170px; }
+.compact .btn { padding: 0 10px; }
+.compact .input, .compact select.input { min-height: 34px; }
+/* dialogs: use the full height, little padding */
+.compact #toasts { left: auto; right: 180px; top: 34px; bottom: auto; width: 230px; }
+.compact .toast { padding: 4px 8px; font-size: 11px; margin-top: 4px; }
+.compact .slide-panel { bottom: 4px; padding: 8px 12px; width: 96%; }
+.compact .slide-title { font-size: 15px; }
+.compact .slide-text { font-size: 12px; margin: 2px 0 4px; }
+.compact .slide-track { height: 46px; margin: 6px 0 4px; }
+.compact .slide-knob { height: 36px; }
+.compact .slide-label { line-height: 42px; }
+.compact .slide-cancel { min-height: 32px; }
+.compact .modal { max-height: 98%; width: 98%; }
+.compact .modal-title { padding: 8px 12px 0; font-size: 15px; }
+.compact .modal-body { padding: 6px 12px; }
+.compact .modal-actions { padding: 6px 12px 10px; }
+
 .plan-side.collapsed { display: none; }

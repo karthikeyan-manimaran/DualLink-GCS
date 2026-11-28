@@ -4,9 +4,25 @@
 'use strict';
 GCS.PFD = function (canvas) {
   this.c = canvas;
-  var self = this;
-  var loop = function () { if (!canvas.isConnected) return; self.draw(GCS.vehicle.s); requestAnimationFrame(loop); };
-  requestAnimationFrame(loop);
+  var self = this, dirty = true, w = 0, hgt = 0, queued = false, lastConn = null;
+  // Redraw only when new data arrives (on the next animation frame, so the
+  // attitude shown is never older than one frame) or the size changes. A
+  // permanent 60 fps redraw would load a handset's CPU and slow the whole UI.
+  var FAST = { ATTITUDE: 1, ATTITUDE_QUATERNION: 1, VFR_HUD: 1, GLOBAL_POSITION_INT: 1, HEARTBEAT: 1 };
+  var off = GCS.vehicle.on('msg', function (m) { if (FAST[m._name]) kick(); });
+  var timer = setInterval(function () {                     // link-loss / size changes
+    var con = GCS.vehicle.connected();
+    if (con !== lastConn || canvas.clientWidth !== w || canvas.clientHeight !== hgt) { lastConn = con; kick(); }
+  }, 250);
+  function kick() { dirty = true; if (!queued) { queued = true; requestAnimationFrame(frame); } }
+  function frame() {
+    queued = false;
+    if (!canvas.isConnected) { off(); clearInterval(timer); return; }
+    if (!dirty) return;
+    dirty = false; w = canvas.clientWidth; hgt = canvas.clientHeight;
+    self.draw(GCS.vehicle.s);
+  }
+  kick();
 };
 GCS.PFD.prototype.draw = function (s) {
   var c = this.c, dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
@@ -75,10 +91,11 @@ GCS.PFD.prototype.draw = function (s) {
     g.fillRect(x, cy - 12, w, 24); g.strokeRect(x, cy - 12, w, 24);
     g.fillStyle = '#fff'; g.font = 'bold 14px sans-serif'; g.textAlign = 'center';
     g.fillText(value === undefined || value === null || !isFinite(value) ? '--' : value.toFixed(1), x + w / 2, cy + 5);
-    g.font = '10px sans-serif'; g.fillStyle = '#cfd8e3'; g.fillText(label, x + w / 2, H - 10);
+    if (!small) { g.font = '10px sans-serif'; g.fillStyle = '#cfd8e3'; g.fillText(label, x + w / 2, H - 10); }
   };
-  tape(4, 54, have ? s.groundspeed : null, 2, 'GS m/s', false);
-  tape(W - 58, 54, have ? s.rel_alt : null, 5, 'ALT m', true);
+  var small = W < 300, tw = small ? 46 : 54;
+  tape(4, tw, have ? s.groundspeed : null, 2, 'GS m/s', false);
+  tape(W - tw - 4, tw, have ? s.rel_alt : null, 5, 'ALT m', true);
   // heading tape
   g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(60, 2, W - 120, 20);
   var hdg = have ? (s.yaw !== undefined ? s.yaw : s.heading) : null;
@@ -100,5 +117,7 @@ GCS.PFD.prototype.draw = function (s) {
   var vs = have ? s.climb : null;
   if (W >= 300) g.fillText('VS ' + (vs === null || vs === undefined ? '--' : (vs > 0 ? '+' : '') + vs.toFixed(1)), W - 120, H - 8);
   g.fillStyle = have ? (s.armed ? '#ff5c5c' : '#3fcf6e') : '#aaa';
-  g.fillText(!GCS.vehicle.connected() ? 'NO DATA' : (s.armed ? 'ARMED' : 'DISARMED') + '  ' + (s.mode || ''), 64, H - 8);
+  var ann = !GCS.vehicle.connected() ? 'NO DATA' : (s.armed ? 'ARMED' : 'DISARMED') + (small ? '' : '  ' + (s.mode || ''));
+  if (small) { g.textAlign = 'center'; g.font = 'bold 10px sans-serif'; g.fillText(have || !GCS.vehicle.connected() ? ann : ann + ' · NO ATTITUDE', cx, H - 5); }
+  else g.fillText(ann, 64, H - 8);
 };

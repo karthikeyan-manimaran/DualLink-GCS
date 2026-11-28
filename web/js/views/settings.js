@@ -144,6 +144,8 @@
     pane.appendChild(h('div', { class: 'cards' },
       h('div', { class: 'card' }, h('h3', null, GCS.icon('sun'), 'Display'),
         GCS.field('Theme', sel('theme', [['dark', 'Dark'], ['sunlight', 'Sunlight (high contrast)']])),
+        GCS.field('Layout', sel('layout', [['auto', 'Automatic'], ['compact', 'Compact (handset / H12)'], ['full', 'Full (tablet / laptop)']])),
+        GCS.field('Fullscreen on first touch (compact)', sel('autoFullscreen', [['true', 'Yes'], ['false', 'No']])),
         GCS.field('Distance units', sel('units', [['metric', 'Metric'], ['imperial', 'Imperial']])),
         GCS.field('Speed units', sel('speedUnits', [['m/s', 'm/s'], ['km/h', 'km/h'], ['kn', 'knots']]))),
       h('div', { class: 'card' }, h('h3', null, GCS.icon('fly'), 'Flight'),
@@ -161,20 +163,82 @@
   /* ------------------------------------------------------------ map */
   function map() {
     var S = GCS.settings;
-    var sets = GCS.map.tileSets();
+    var all = GCS.map.sources();
     var src = h('select', { class: 'input', onchange: function () { S.set('mapSource', this.value); } },
-      h('option', { value: 'auto' }, 'Automatic (first offline set)'),
-      sets.map(function (s) { var v = 'offline:' + s.host + '/' + s.name; return h('option', { value: v, selected: S.get('mapSource') === v }, 'Offline: ' + (s.meta.title || s.name) + ' @ ' + s.host); }),
-      h('option', { value: 'online', selected: S.get('mapSource') === 'online' }, 'Online tile server'));
+      h('option', { value: 'auto' }, 'Automatic'),
+      all.map(function (s) { return h('option', { value: s.id, selected: S.get('mapSource') === s.id }, s.title); }));
     var url = h('input', { class: 'input wide', value: S.get('onlineTiles'), placeholder: 'https://{s}.example.com/{z}/{x}/{y}.png',
                            onchange: function () { S.set('onlineTiles', this.value.trim()); } });
-    pane.appendChild(h('div', { class: 'cards' }, h('div', { class: 'card' }, h('h3', null, GCS.icon('layers'), 'Map tiles'),
-      GCS.field('Source', src),
-      h('p', { class: 'dim', style: { fontSize: '13px' } }, sets.length ? sets.length + ' offline tile set(s) found on bridges.' :
-        'No offline tiles found. Start a bridge with --tiles DIR (layout <set>/{z}/{x}/{y}.png + metadata.json). The field has no internet.'),
-      h('label', { class: 'field-v' }, h('span', null, 'Online tile URL (only works with internet; respect the provider’s terms)'), url),
-      h('div', { class: 'row', style: { marginTop: '10px' } },
-        h('button', { class: 'btn sm', onclick: function () { GCS.map.clearTrail(); } }, 'Clear flight trail')))));
+    pane.appendChild(h('div', { class: 'cards' },
+      h('div', { class: 'card' }, h('h3', null, GCS.icon('layers'), 'Map tiles'),
+        GCS.field('Source', src),
+        h('p', { class: 'dim', style: { fontSize: '13px' } },
+          'Satellite / Streets come through the bridge: each tile is downloaded once while the bridge has internet and kept on it, ' +
+          'so areas you have viewed (or downloaded below) also work in the field without internet. Offline sets from --tiles DIR are listed too.'),
+        h('label', { class: 'field-v' }, h('span', null, 'Online tile URL (direct from this device; needs internet; respect the provider’s terms)'), url),
+        h('div', { class: 'row', style: { marginTop: '10px' } },
+          h('button', { class: 'btn sm', onclick: function () { GCS.map.clearTrail(); } }, 'Clear flight trail'))),
+      offlineCard()));
+  }
+
+  /* pre-download the area currently shown on the map into the bridge's cache */
+  function offlineCard() {
+    var cur = GCS.map.currentSource;
+    var bulk = GCS.map.sources().filter(function (s) { return s.bulk; });
+    var pick = cur && cur.bulk ? cur : bulk[0];
+    var card = h('div', { class: 'card' }, h('h3', null, GCS.icon('download'), 'Offline map area'));
+    if (!pick) {
+      card.appendChild(h('p', { class: 'dim' }, 'No bridge offers a downloadable tile source. Open the GCS from a bridge (it caches satellite imagery).'));
+      return card;
+    }
+    var zmax = h('select', { class: 'input' }, [15, 16, 17, 18, 19].map(function (z) { return h('option', { value: z, selected: z === 18 }, String(z)); }));
+    var est = h('span', { class: 'mono' }), prog = h('div', { class: 'progress' }, h('div')), status = h('div', { class: 'dim', style: { fontSize: '12px', marginTop: '6px' } });
+    var lm = GCS.map.leaflet;
+    function bbox() { var b = lm.getBounds(); return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]; }
+    function count() {
+      var b = bbox(), n = 0, zm = parseInt(zmax.value, 10);
+      for (var z = 10; z <= zm; z++) {
+        var a = lm.project([b[3], b[0]], z).divideBy(256).floor(), c = lm.project([b[1], b[2]], z).divideBy(256).floor();
+        n += (c.x - a.x + 1) * (c.y - a.y + 1);
+      }
+      est.textContent = n + ' tiles (~' + Math.round(n * 18 / 1024) + ' MB)';
+      return n;
+    }
+    zmax.onchange = count; count();
+    var host = pick.host, timer = null;
+    function api(q) {
+      var key = GCS.settings.get('bridgeKeys') && GCS.settings.get('bridgeKeys')[host];
+      return fetch('http://' + host + '/api/tiles/prefetch?' + q + (key ? '&key=' + encodeURIComponent(key) : ''))
+        .then(function (r) { return r.json(); });
+    }
+    function poll() {
+      fetch('http://' + host + '/api/bridge').then(function (r) { return r.json(); }).then(function (info) {
+        var j = info.tilecache && info.tilecache.job;
+        if (!j) return;
+        prog.firstChild.style.width = (100 * j.done / Math.max(1, j.total)) + '%';
+        status.textContent = (j.running ? 'Downloading… ' : 'Finished: ') + j.done + ' / ' + j.total +
+          (j.cached ? ' (' + j.cached + ' already cached)' : '') + (j.failed ? ', ' + j.failed + ' failed (no internet on the bridge?)' : '');
+        if (j.running && card.isConnected) timer = setTimeout(poll, 1000);
+      }).catch(function () { /* bridge unreachable */ });
+    }
+    card.appendChild(h('p', { class: 'dim', style: { fontSize: '13px' } },
+      'Downloads the area visible on the map (zoom 10 up to the level below) from ' + pick.title + ' into the bridge at ' + host +
+      ', while it has internet. Do this at home before going to the field.'));
+    card.appendChild(GCS.field('Up to zoom', zmax));
+    card.appendChild(GCS.field('Size', est));
+    card.appendChild(h('div', { class: 'row', style: { margin: '8px 0' } },
+      h('button', { class: 'btn sm primary', onclick: function () {
+        if (count() > 30000) return GCS.toast('Area too large', 'zoom the map in or lower the zoom level', 'warn');
+        var b = bbox().map(function (v) { return v.toFixed(6); }).join(',');
+        api('src=' + pick.src + '&bbox=' + b + '&zmin=10&zmax=' + zmax.value).then(function (r) {
+          if (r.error) GCS.toast('Download refused', r.error, 'bad'); else { clearTimeout(timer); poll(); }
+        }).catch(function (e) { GCS.toast('Bridge unreachable', String(e), 'bad'); });
+      } }, 'Download visible area'),
+      h('button', { class: 'btn sm', onclick: function () { api('cancel=1').then(poll); } }, 'Stop')));
+    card.appendChild(prog);
+    card.appendChild(status);
+    poll();
+    return card;
   }
 
   /* ------------------------------------------------------------ about */

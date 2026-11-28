@@ -10,6 +10,17 @@
   M.init = function () {
     map = M.leaflet = L.map('map', { zoomControl: false, attributionControl: false, preferCanvas: true, maxZoom: 23, tap: true });
     L.control.zoom({ position: 'bottomright' }).addTo(map);
+    var Layers = L.Control.extend({ onAdd: function () {
+      var b = L.DomUtil.create('a', 'map-layers-btn');
+      b.href = '#'; b.title = 'Map layer';
+      b.appendChild(GCS.icon('layers'));
+      L.DomEvent.disableClickPropagation(b);
+      L.DomEvent.on(b, 'click', function (e) { L.DomEvent.preventDefault(e); M.nextSource(); });
+      var wrap = L.DomUtil.create('div', 'leaflet-bar');
+      wrap.appendChild(b);
+      return wrap;
+    } });
+    new Layers({ position: 'bottomright' }).addTo(map);
     L.control.scale({ imperial: GCS.settings.get('units') === 'imperial', position: 'bottomright' }).addTo(map);
     var c = GCS.settings.get('mapCenter');
     map.setView(c || [20, 0], c ? GCS.settings.get('mapZoom') : 3);
@@ -43,24 +54,57 @@
     });
     return out;
   };
-  M.setTiles = function () {
-    if (base) { map.removeLayer(base); base = null; }
-    var src = GCS.settings.get('mapSource');
-    var sets = M.tileSets();
-    var el = GCS.$('#map');
-    if (src === 'online' && GCS.settings.get('onlineTiles')) {
-      base = L.tileLayer(GCS.settings.get('onlineTiles'), { maxZoom: 23, maxNativeZoom: 19 });
-    } else if (sets.length) {
-      var pick = sets.filter(function (s) { return src === 'offline:' + s.host + '/' + s.name; })[0] || sets[0];
-      var m = pick.meta;
-      base = L.tileLayer('http://' + pick.host + '/tiles/' + pick.name + '/{z}/{x}/{y}.' + (m.format || 'png'),
-        { maxZoom: 23, maxNativeZoom: m.maxzoom || 19, minZoom: 1 });
-      if (!centred && m.bounds) map.fitBounds([[m.bounds[1], m.bounds[0]], [m.bounds[3], m.bounds[2]]]);
-    }
-    el.classList.toggle('grid-bg', !base);
-    if (base) base.addTo(map).bringToBack();
+  /* every usable map source: offline sets (--tiles), the bridges' caching
+   * proxies (satellite / streets: fetched once while the bridge is online,
+   * then served offline), and an optional direct online URL */
+  M.sources = function () {
+    var out = [];
+    M.tileSets().forEach(function (s) {
+      out.push({ id: 'offline:' + s.host + '/' + s.name, title: 'Offline: ' + (s.meta.title || s.name), host: s.host,
+                 url: 'http://' + s.host + '/tiles/' + s.name + '/{z}/{x}/{y}.' + (s.meta.format || 'png'),
+                 maxNative: s.meta.maxzoom || 19, bounds: s.meta.bounds });
+    });
+    var hosts = Object.keys(GCS.links.bridges).sort(function (a, b) { return (b === location.host) - (a === location.host); });
+    hosts.forEach(function (host) {
+      var b = GCS.links.bridges[host];
+      if (!b.ok || !b.info.tilecache) return;
+      b.info.tilecache.sources.forEach(function (t) {
+        out.push({ id: 'cache:' + host + '/' + t.name, title: t.title + (hosts.length > 1 ? ' via ' + b.info.bridge : ''),
+                   host: host, src: t.name, bulk: t.bulk, url: 'http://' + host + '/tiles/@' + t.name + '/{z}/{x}/{y}',
+                   maxNative: t.maxzoom || 19 });
+      });
+    });
+    if (GCS.settings.get('onlineTiles')) out.push({ id: 'online', title: 'Online URL', url: GCS.settings.get('onlineTiles'), maxNative: 19 });
+    return out;
   };
-  GCS.bus.on('bridges', function () { if (!base) M.setTiles(); });
+  M.currentSource = null;
+  M.setTiles = function () {
+    var all = M.sources(), src = GCS.settings.get('mapSource');
+    var pick = all.filter(function (s) { return s.id === src; })[0] ||
+               all.filter(function (s) { return s.id.indexOf('offline:') === 0; })[0] ||
+               all.filter(function (s) { return s.src === 'satellite'; })[0] || all[0] || null;
+    if (pick && M.currentSource && pick.id === M.currentSource.id && base) return;
+    if (base) { map.removeLayer(base); base = null; }
+    M.currentSource = pick;
+    if (pick) {
+      base = L.tileLayer(pick.url, { maxZoom: 23, maxNativeZoom: pick.maxNative, minZoom: 1, keepBuffer: 1,
+                                     updateWhenIdle: true, updateWhenZooming: false });
+      if (!centred && pick.bounds) map.fitBounds([[pick.bounds[1], pick.bounds[0]], [pick.bounds[3], pick.bounds[2]]]);
+    }
+    GCS.$('#map').classList.toggle('grid-bg', !base);
+    if (base) base.addTo(map).bringToBack();
+    GCS.bus.emit('map-source', pick);
+  };
+  /* map button: cycle through the available sources */
+  M.nextSource = function () {
+    var all = M.sources();
+    if (!all.length) return GCS.toast('No map source', 'no bridge offers map tiles yet', 'warn');
+    var i = M.currentSource ? all.map(function (s) { return s.id; }).indexOf(M.currentSource.id) : -1;
+    var next = all[(i + 1) % all.length];
+    GCS.settings.set('mapSource', next.id);
+    GCS.toast('Map', next.title);
+  };
+  GCS.bus.on('bridges', function () { M.setTiles(); });
 
   function update(s) {
     if (s.lat === undefined || (!s.lat && !s.lon)) return;
@@ -70,6 +114,7 @@
                            interactive: false, zIndexOffset: 2000 }).addTo(map);
       vehRot = veh.getElement().querySelector('g');
     } else veh.setLatLng(ll);
+    veh.setOpacity(s.pos_src === 'gps' ? 0.6 : 1);        // dimmed: raw GPS, no estimator position
     var hdg = s.yaw !== undefined ? s.yaw : s.heading;
     if (vehRot && hdg !== undefined) vehRot.setAttribute('transform', 'rotate(' + hdg.toFixed(1) + ' 22 22)');
     trail.setLatLngs(GCS.vehicle.trail);

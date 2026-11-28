@@ -59,6 +59,7 @@ GCS.settings = (function () {
     links: {},                         // per link url: {enabled, priority, kind, label}
     autoFailover: true, preferredLink: 'auto',
     theme: 'dark', units: 'metric', speedUnits: 'm/s',
+    layout: 'auto', autoFullscreen: true, showPfd: true,   // layout: auto | compact | full
     takeoffAlt: 10, gotoAlt: null, missionSpeed: 5,
     mapSource: 'auto', onlineTiles: '', mapCenter: null, mapZoom: 3,
     flyValues: ['rel_alt', 'groundspeed', 'climb', 'dist_home', 'battery_v', 'battery_pct', 'satellites', 'hdop', 'flight_time', 'wp_dist'],

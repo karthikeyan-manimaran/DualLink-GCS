@@ -38,6 +38,8 @@
     els.badge = h('span', { class: 'badge hidden' }, '0');
     bell.appendChild(els.badge);
     tb.appendChild(bell);
+    var fs = h('div', { class: 'tb-chip tb-fs', title: 'Fullscreen', onclick: function () { GCS.fullscreen.toggle(); } }, GCS.icon('expand'));
+    tb.appendChild(fs);
     GCS.vehicle.on('update', T.update);
     GCS.links.on('links', T.renderLinks);
     GCS.links.on('primary', T.renderLinks);

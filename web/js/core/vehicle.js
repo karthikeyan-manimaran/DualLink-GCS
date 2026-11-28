@@ -84,9 +84,18 @@
       s.vdop = m.epv === 65535 ? null : m.epv / 100;
       s.gps_h_acc = m.h_acc ? m.h_acc / 1000 : null;
       s.gps_alt = m.alt / 1000;
+      // No estimator position (EKF not running/converged): show the raw GPS fix
+      // on the map so the operator still sees where the vehicle is.
+      if (m.fix_type >= 2 && (m.lat || m.lon) && !(this._gpiT && performance.now() - this._gpiT < 3000)) {
+        s.lat = m.lat / 1e7; s.lon = m.lon / 1e7; s.pos_src = 'gps';
+        if (s.home) s.dist_home = GCS.geo.distance([s.lat, s.lon], [s.home.lat, s.home.lon]);
+      }
     } else if (n === 'GPS2_RAW') {
       s.gps2_fix = m.fix_type; s.gps2_sats = m.satellites_visible;
+    } else if (n === 'GLOBAL_POSITION_INT' && !m.lat && !m.lon && s.pos_src === 'gps') {
+      // no valid estimate yet (zeros): keep showing the raw GPS position
     } else if (n === 'GLOBAL_POSITION_INT') {
+      this._gpiT = performance.now(); s.pos_src = 'ekf';
       s.lat = m.lat / 1e7; s.lon = m.lon / 1e7; s.alt_msl = m.alt / 1000; s.rel_alt = m.relative_alt / 1000;
       s.vn = m.vx / 100; s.ve = m.vy / 100; s.vd = m.vz / 100;
       s.heading = m.hdg === 65535 ? s.yaw : m.hdg / 100;

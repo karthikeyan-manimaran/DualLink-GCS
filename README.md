@@ -61,7 +61,8 @@ flowchart LR
 | **Setup** (Betaflight-style) | Summary with sensor health grid and EKF ratios. **Calibration** (gyro, accel with orientation guidance, compass, level, baro, airspeed). Radio (live channels). **Flight-mode slots** (live active slot). Power and safety/failsafe editors. **Motor test** with props-off interlock. **Live sensor graphs.** Servo/ESC outputs. |
 | **Params** | Every parameter from the vehicle. Groups, search, "changed from default", enum and bitmask editors, range checks, flight-critical warnings, write confirmed by read-back. Reset to default. Save, load and **compare .params files**. PX4 / ArduPilot metadata. Reboot. |
 | **Analyze** | **MAVLink inspector** (any link, live rates, fields), **plotter**, **link statistics**, **MAVLink console** (PX4 nsh), **onboard log download** (.ulg/.bin), **.tlog recording**. |
-| **Settings** | Bridges and links (priority, kind, enable, stream profile), failover policy, units, **sunlight high-contrast theme**, offline/online map tiles, GCS system id. |
+| **Settings** | Bridges and links (priority, kind, enable, stream profile), failover policy, units, **sunlight high-contrast theme**, **compact layout** for handsets, map tiles (satellite/streets cached on the bridge, **download an area for offline use**), GCS system id. |
+| **Handset (H12)** | Compact layout (automatic below 900 × 500 CSS px): thin toolbar and icon rail, one column of essential actions (Arm, Takeoff, Land, RTL, Hold, More…, Kill), 6-value telemetry, hideable PFD, one-line warning ticker, fullscreen button (and fullscreen on first touch). |
 
 ## Quick start
 
@@ -76,7 +77,8 @@ computer to the Pixhawk (UART or USB, see the next section), then
 ```bash
 python3 bridge/duallink_bridge.py --link wifi=serial:/dev/ttyTHS1:921600 --tiles ~/gcs_tiles   # TELEM2 UART
 python3 bridge/duallink_bridge.py --link wifi=serial:/dev/ttyACM0:115200 --tiles ~/gcs_tiles   # or USB
-# or install bridge/systemd/duallink-bridge.service
+# or, once, as a service that starts at boot (also turns Wi-Fi power saving off):
+sudo bash scripts/setup_companion.sh          # auto-detects the Pixhawk on USB, else TELEM2
 ```
 
 **On the Skydroid H12 (RF path):** Termux, `bash bridge/android/termux_setup.sh`,
@@ -205,6 +207,32 @@ Point the other program at `udpin:0.0.0.0:14560`.
 
 If the link chip shows **link error**, tap it: the Links page shows the
 bridge's message, for example a missing or busy serial port.
+
+### Latency
+The GCS adds almost nothing: the bridge reads the serial port the moment bytes
+arrive (no read timeout) and sends them as one WebSocket message per read, and
+the PFD redraws on new attitude data only. Measured on a Jetson Orin Nano with a
+Pixhawk 6X on USB: **4 ms median** MAVLink round trip GCS → Pixhawk → GCS.
+
+What usually makes it slow is **Wi-Fi power saving**, on either end:
+* Companion: `sudo bash scripts/setup_companion.sh` turns it off in
+  NetworkManager and, on the Orin Nano devkit's Realtek RTL8822CE card, in the
+  driver (`rtw_power_mgnt=0`; reboot once). Check with `iw dev` → `power_save off`
+  and `ping <companion-ip>` (should be a few ms, not 100+).
+* Network: a phone hotspot or a busy 2.4 GHz router adds 50-500 ms. In the
+  field, let the companion run its own access point (`nmcli device wifi hotspot
+  ...`) and connect the H12 to it directly.
+* The toolbar shows the measured round trip of each link (TIMESYNC through the
+  autopilot).
+
+### Map
+Satellite (Esri World Imagery) and streets (OpenStreetMap) tiles come through
+the bridge, which keeps every tile it has fetched in `~/.cache/duallink/tiles`.
+Areas you have looked at, or downloaded in **Settings → Map → Offline map
+area** (satellite only; OSM does not allow bulk download), keep working in the
+field with no internet. The layers button on the map switches source. Without
+an estimator position the vehicle is drawn at its raw GPS fix, dimmed.
+Bridge options: `--tile-cache DIR|off`, `--no-tile-fetch`, `--tile-source NAME=URL`.
 
 ## Verified
 

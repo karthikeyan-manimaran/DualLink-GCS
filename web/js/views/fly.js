@@ -4,7 +4,7 @@
 (function () {
   var h = GCS.h;
   var F = GCS.views.fly = {};
-  var root, offs = [], actionsEl, valuesEl, msgsEl, progEl, hint, gotoMode = false;
+  var root, offs = [], actionsEl, valuesEl, msgsEl, progEl, hint, tickerEl, tickerTimer, gotoMode = false;
 
   var VALUES = {
     rel_alt: ['Altitude (rel)', function (s) { return GCS.alt(s.rel_alt); }],
@@ -48,8 +48,21 @@
     hint = h('div', { class: 'guided-hint panel hidden' });
     host.appendChild(actionsEl);
     host.appendChild(valuesEl);
-    host.appendChild(h('div', { class: 'fly-hud panel' }, pfd));
+    // PFD: tap to hide (compact screens need the map); the eye button brings it back
+    var hud = h('div', { class: 'fly-hud panel', title: 'Tap to hide', onclick: function () { if (GCS.isCompact()) setPfd(false); } }, pfd);
+    var hudBtn = h('button', { class: 'btn icon fly-hud-show', title: 'Show attitude display', onclick: function () { setPfd(true); } }, GCS.icon('eye'));
+    function setPfd(on) {
+      GCS.settings.set('showPfd', on);
+      var show = on || !GCS.isCompact();
+      hud.classList.toggle('hidden', !show); hudBtn.classList.toggle('hidden', show);
+    }
+    host.appendChild(hud);
+    host.appendChild(hudBtn);
+    setPfd(GCS.settings.get('showPfd') !== false);
     host.appendChild(h('div', { class: 'fly-msgs panel' }, h('div', { class: 'panel-h' }, 'Vehicle messages'), msgsEl));
+    // compact: latest warning as a one-line ticker (tap = all messages)
+    tickerEl = h('div', { class: 'fly-ticker hidden', onclick: function () { GCS.toolbar.messages(); } });
+    host.appendChild(tickerEl);
     host.appendChild(progEl);
     host.appendChild(hint);
     new GCS.PFD(pfd);
@@ -59,6 +72,7 @@
     offs.push(GCS.vehicle.on('mode', renderActions));
     offs.push(GCS.vehicle.on('connected', renderActions));
     offs.push(GCS.vehicle.on('statustext', renderMsgs));
+    offs.push(GCS.bus.on('layout', function () { renderActions(); GCS.clear(valuesEl); renderValues(); setPfd(GCS.settings.get('showPfd') !== false); }));
     GCS.map.onClick = onMapClick;
     if (GCS.vehicle.connected() && GCS.vehicle.mission.onVehicle[0] === null && !GCS.vehicle.mission.busy) {
       GCS.vehicle.mission.download(0).then(function () { GCS.map.drawVehicleMission(); });
@@ -72,7 +86,9 @@
   };
 
   function act(label, icon, fn, cls) {
-    return h('button', { class: 'btn ' + (cls || ''), onclick: fn, title: label }, GCS.icon(icon), label);
+    var b = h('button', { class: 'btn ' + (cls || ''), onclick: fn, title: label, 'data-icon': icon }, GCS.icon(icon), h('span', null, label));
+    b._fn = fn;
+    return b;
   }
   function needVehicle() {
     if (!GCS.vehicle.connected()) { GCS.toast('No vehicle', 'no heartbeat on any link', 'bad'); return false; }
@@ -86,11 +102,37 @@
     });
   }
 
+  /* Compact layout: the essentials stay one tap away in a single column; the
+   * rest goes into a "More" menu. Kill is always visible. */
+  var COMPACT_MAIN = ['Arm', 'Disarm', 'Takeoff', 'Land', 'RTL', 'Hold', 'Pause', 'Kill'];
   function renderActions() {
     if (!actionsEl) return;
+    var tmp = h('div');
+    buildActions(tmp);
+    GCS.clear(actionsEl);
+    var all = Array.prototype.slice.call(tmp.children);
+    if (!GCS.isCompact()) { all.forEach(function (b) { actionsEl.appendChild(b); }); return; }
+    var more = [];
+    all.forEach(function (b) {
+      if (COMPACT_MAIN.indexOf(b.title) >= 0) { if (b.title !== 'Kill') actionsEl.appendChild(b); } else more.push(b);
+    });
+    actionsEl.appendChild(act('More', 'more', function () {
+      var box = h('div', { class: 'more-actions' });
+      more.forEach(function (b) {
+        box.appendChild(h('button', { class: 'btn ' + b.className.replace('btn', ''), onclick: function () {
+          var w = GCS.$('.modal-wrap'); if (w) w.remove();
+          b._fn();
+        } }, GCS.icon(iconOf(b)), b.title));
+      });
+      GCS.modal({ title: 'Actions', body: box, buttons: [{ label: 'Close', value: null }] });
+    }, gotoMode ? 'on' : ''));
+    all.filter(function (b) { return b.title === 'Kill'; }).forEach(function (b) { actionsEl.appendChild(b); });
+  }
+  function iconOf(btn) { return btn.getAttribute('data-icon') || 'info'; }
+
+  function buildActions(actionsEl) {
     var v = GCS.vehicle, s = v.s, armed = !!s.armed;
     var inMission = s.mode === 'Mission' || s.mode === 'Auto';
-    GCS.clear(actionsEl);
     actionsEl.appendChild(armed
       ? act('Disarm', 'power', function () {
           confirmThen({ title: 'Disarm', text: s.landed_state === 2 ? 'Vehicle is IN THE AIR. Disarming will be refused by the autopilot.' : 'Stop the motors.',
@@ -167,8 +209,9 @@
     if (!valuesEl.firstChild) {
       valuesEl.appendChild(h('div', { class: 'panel-h' }, 'Telemetry', h('span', { class: 'spacer' }),
         h('button', { class: 'btn sm ghost', onclick: chooseValues }, 'Edit')));
-      valuesEl.appendChild(h('div', { class: 'grid' }));
+      valuesEl.appendChild(h('div', { class: 'grid', onclick: function () { if (GCS.isCompact()) chooseValues(); } }));
     }
+    if (GCS.isCompact()) keys = keys.slice(0, 6);
     var grid = valuesEl.lastChild;
     if (grid.children.length !== keys.length) {
       GCS.clear(grid);
@@ -195,6 +238,13 @@
   function renderMsgs() {
     if (!msgsEl) return;
     GCS.clear(msgsEl);
+    var last = GCS.vehicle.messages[GCS.vehicle.messages.length - 1];
+    if (tickerEl && last && last.severity <= 4 && Date.now() - last.t < 15000) {
+      tickerEl.className = 'fly-ticker msg s' + last.severity;
+      tickerEl.textContent = last.text;
+      clearTimeout(tickerTimer);
+      tickerTimer = setTimeout(function () { tickerEl.classList.add('hidden'); }, 10000);
+    }
     var m = GCS.vehicle.messages.slice(-8).reverse();
     if (!m.length) msgsEl.appendChild(h('div', { class: 'dim' }, 'No messages'));
     m.forEach(function (x) { msgsEl.appendChild(h('div', { class: 'msg s' + x.severity }, h('time', null, new Date(x.t).toLocaleTimeString()), x.text)); });

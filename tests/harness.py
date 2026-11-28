@@ -76,6 +76,8 @@ class Bridge:
     def __init__(self, name, spec, port=None, extra=()):
         self.port = port or free_port()
         self.log = tempfile.mktemp(prefix=f"dl_bridge_{name}_", suffix=".log")
+        if "--tile-cache" not in extra:              # tests never touch the user's cache or the internet
+            extra = tuple(extra) + ("--tile-cache", tempfile.mkdtemp(prefix="dl_tiles_"), "--no-tile-fetch")
         self.proc = Proc([sys.executable, os.path.join(ROOT, "bridge", "duallink_bridge.py"), "--link", f"{name}={spec}",
                           "--port", str(self.port), "--name", name, *extra], log=self.log)
         t0 = time.time()

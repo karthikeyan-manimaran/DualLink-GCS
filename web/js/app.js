@@ -35,7 +35,45 @@
   }
 
   function applyTheme() {
-    document.body.className = 'theme-' + GCS.settings.get('theme');
+    var b = document.body;
+    b.classList.remove('theme-dark', 'theme-sunlight');
+    b.classList.add('theme-' + GCS.settings.get('theme'));
+  }
+
+  /* Compact layout for handset screens (Skydroid H12: 1080p at device pixel
+   * ratio ~3 = a 640 x 360 CSS viewport, less the browser bar). */
+  GCS.isCompact = function () {
+    var mode = GCS.settings.get('layout');
+    if (mode === 'compact') return true;
+    if (mode === 'full') return false;
+    return window.innerWidth <= 900 || window.innerHeight <= 500;
+  };
+  function applyLayout() {
+    var c = GCS.isCompact();
+    if (document.body.classList.contains('compact') === c) return;
+    document.body.classList.toggle('compact', c);
+    GCS.bus.emit('layout', c);
+    if (GCS.map) GCS.map.invalidate();
+  }
+
+  /* Fullscreen gives the map the browser bar's height back (Chrome 66: webkit prefix) */
+  GCS.fullscreen = {
+    active: function () { return !!(document.fullscreenElement || document.webkitFullscreenElement); },
+    toggle: function () {
+      var d = document.documentElement;
+      if (GCS.fullscreen.active()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      else {
+        var req = d.requestFullscreen || d.webkitRequestFullscreen;
+        if (req) { var p = req.call(d); if (p && p.catch) p.catch(function () { /* refused */ }); }
+      }
+    }
+  };
+  function autoFullscreen() {
+    var once = function () {
+      document.removeEventListener('touchend', once, true);
+      if (GCS.isCompact() && String(GCS.settings.get('autoFullscreen')) !== 'false' &&!GCS.fullscreen.active()) GCS.fullscreen.toggle();
+    };
+    document.addEventListener('touchend', once, true);
   }
 
   /* ?bridge=host:port[&bridge=...] adds bridges on load (bookmark-friendly setup) */
@@ -55,7 +93,10 @@
   GCS.start = function () {
     bridgesFromUrl();
     applyTheme();
-    GCS.bus.on('settings', function (k) { if (k === 'theme') applyTheme(); });
+    applyLayout();
+    GCS.bus.on('settings', function (k) { if (k === 'theme') applyTheme(); if (k === 'layout') applyLayout(); });
+    window.addEventListener('resize', applyLayout);
+    autoFullscreen();
     GCS.links = new GCS.core.LinkManager();
     GCS.vehicle = new GCS.core.Vehicle();
     GCS.tlog = new GCS.core.Tlog();

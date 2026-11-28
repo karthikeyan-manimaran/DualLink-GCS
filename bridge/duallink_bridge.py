@@ -163,11 +163,49 @@ def probe_serial(devices=None, bauds=None, seconds=2.5, log=print):
 
 
 # ----------------------------------------------------------------- links
+class ClientQueue:
+    """Outgoing queue of one WebSocket client. A single sender task keeps the
+    byte order; everything queued while a send was in progress is joined into
+    the next message. A client that cannot keep up loses whole frames (never
+    partial ones), so its live view stays current instead of lagging behind."""
+    LIMIT = 256 * 1024
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.parts: List[bytes] = []
+        self.size = 0
+        self.dropped = 0
+        self.ev = asyncio.Event()
+
+    def push(self, blob: bytes):
+        if self.size + len(blob) > self.LIMIT:
+            self.dropped += self.size
+            self.parts.clear()
+            self.size = 0
+        self.parts.append(blob)
+        self.size += len(blob)
+        self.ev.set()
+
+    async def run(self):
+        while True:
+            await self.ev.wait()
+            self.ev.clear()
+            if not self.parts:
+                continue
+            data = self.parts[0] if len(self.parts) == 1 else b"".join(self.parts)
+            self.parts.clear()
+            self.size = 0
+            try:
+                await self.conn.send(data)
+            except Exception:
+                return                      # closed: the handler cleans up
+
+
 class Link:
     def __init__(self, name: str, spec: str, loop):
         self.name, self.spec, self.loop = name, spec, loop
         self.kind, _, rest = spec.partition(":")
-        self.clients: Set[ServerConnection] = set()
+        self.clients: Dict[ServerConnection, ClientQueue] = {}
         self.forwards: List["UdpForward"] = []
         self.split = FrameSplitter()
         self.connected = False
@@ -188,22 +226,24 @@ class Link:
 
     # ---- inbound from the vehicle side
     def on_rx(self, data: bytes):
+        """Called as soon as bytes arrive. Complete frames from one read go to
+        every GCS client as ONE WebSocket message (the browser parser is a
+        stream parser), which keeps the packet count and per-frame overhead
+        low; nothing waits for more data, so no latency is added."""
         self.rx_bytes += len(data)
+        parts = []
         for info, frame in self.split.feed(data):
             if info and info[2] == 0 and info[0] != 255 and info[1] in (1,):
                 self.last_vehicle_hb = time.monotonic()
                 self.vehicle = {"sysid": info[0], "compid": info[1]}
-            for c in list(self.clients):
-                self.loop.create_task(self._send_ws(c, frame))
+            parts.append(frame)
             if info:
                 for f in self.forwards:
                     f.send(frame)
-
-    async def _send_ws(self, c, frame):
-        try:
-            await asyncio.wait_for(c.send(frame), 2.0)
-        except Exception:
-            self.clients.discard(c)
+        if parts:
+            blob = parts[0] if len(parts) == 1 else b"".join(parts)
+            for c in list(self.clients.values()):
+                c.push(blob)
 
     # ---- outbound to the vehicle
     def write(self, data: bytes):
@@ -261,15 +301,46 @@ class Link:
             dev = found[0][0]
             log.info("link %s: auto-detected MAVLink on %s", self.name, dev)
             self.spec = f"serial:{dev}:{self.baud} (auto)"
-        ser = serial.Serial(dev, self.baud, timeout=0.05)
+        # Low latency: on POSIX the event loop is woken by the kernel the moment
+        # bytes arrive (add_reader); there is no read timeout to wait out and no
+        # thread hop. Elsewhere a thread reads whatever is waiting, 1 ms polls.
+        posix = os.name == "posix" and hasattr(self.loop, "add_reader")
+        ser = serial.Serial(dev, self.baud, timeout=0 if posix else 0.001, write_timeout=1)
         self.connected, self.error = True, None
         self.writer = ser.write
-        log.info("link %s: serial %s @ %d open", self.name, dev, self.baud)
+        log.info("link %s: serial %s @ %d open%s", self.name, dev, self.baud, " (event-driven)" if posix else "")
         try:
-            while True:
-                data = await self.loop.run_in_executor(None, ser.read, 4096)
-                if data:
-                    self.on_rx(data)
+            if posix:
+                fd = ser.fileno()
+                dead = self.loop.create_future()
+
+                def readable():
+                    try:
+                        data = os.read(fd, 65536)
+                    except (BlockingIOError, InterruptedError):
+                        return
+                    except OSError as e:
+                        data, err = None, e
+                    else:
+                        err = None if data else "device closed"
+                    if data:
+                        self.on_rx(data)
+                    elif not dead.done():
+                        dead.set_exception(ConnectionError(f"serial {dev}: {err}"))
+                self.loop.add_reader(fd, readable)
+                try:
+                    await dead
+                finally:
+                    self.loop.remove_reader(fd)
+            else:
+                def read_some():
+                    d = ser.read(1)
+                    n = ser.in_waiting
+                    return d + ser.read(n) if n else d
+                while True:
+                    data = await self.loop.run_in_executor(None, read_some)
+                    if data:
+                        self.on_rx(data)
         finally:
             self.writer = None
             ser.close()
@@ -351,6 +422,126 @@ class UdpForward:
                 pass
 
 
+# ------------------------------------------------------------- map tiles
+TILE_SOURCES = {
+    # bulk: may the operator pre-download an area for offline use (provider terms)
+    "satellite": {"title": "Satellite (Esri World Imagery)", "ext": "jpg", "maxzoom": 19, "bulk": True,
+                  "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"},
+    "streets": {"title": "Streets (OpenStreetMap)", "ext": "png", "maxzoom": 19, "bulk": False,
+                "url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png"},
+}
+
+
+def tiles_for_bbox(w, s, e, n, zmin, zmax):
+    import math
+
+    def xy(lat, lon, z):
+        lat = max(-85.0511, min(85.0511, lat))
+        k = 2 ** z
+        x = int((lon + 180.0) / 360.0 * k)
+        r = math.radians(lat)
+        y = int((1.0 - math.log(math.tan(r) + 1.0 / math.cos(r)) / math.pi) / 2.0 * k)
+        return min(max(x, 0), k - 1), min(max(y, 0), k - 1)
+    for z in range(zmin, zmax + 1):
+        x0, y0 = xy(n, w, z)
+        x1, y1 = xy(s, e, z)
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                yield z, x, y
+
+
+class TileCache:
+    """Caching tile proxy. While the bridge has internet each tile is fetched
+    once and kept on disk; afterwards (e.g. in the field, H12 on the
+    companion's hotspot) it is served from the cache. An area can be
+    pre-downloaded from Settings -> Map."""
+
+    def __init__(self, root: str, fetch: bool, sources: dict):
+        self.root, self.fetch, self.sources = root, fetch, sources
+        self.sem = asyncio.Semaphore(6)
+        self.inflight: Dict[str, asyncio.Future] = {}
+        self.offline_until = 0.0
+        self.job: Optional[dict] = None
+        self._job_task = None
+
+    def path(self, src, z, x, y):
+        return os.path.join(self.root, src, str(z), str(x), f"{y}.{self.sources[src]['ext']}")
+
+    def _download(self, url, dest):
+        import urllib.request
+        req = urllib.request.Request(url, headers={"User-Agent": f"DualLink-GCS/{VERSION} (tile cache)"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = r.read()
+            if r.status != 200 or not data:
+                raise IOError(f"HTTP {r.status}")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        tmp = dest + ".part"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, dest)
+        return data
+
+    async def get(self, src, z, x, y) -> Optional[bytes]:
+        p = self.path(src, z, x, y)
+        if os.path.isfile(p):
+            with open(p, "rb") as fh:
+                return fh.read()
+        if not self.fetch or time.monotonic() < self.offline_until:
+            return None
+        if p in self.inflight:
+            return await asyncio.shield(self.inflight[p])
+        url = self.sources[src]["url"].format(z=z, x=x, y=y)
+        fut = asyncio.get_running_loop().create_future()
+        self.inflight[p] = fut
+        try:
+            async with self.sem:
+                data = await asyncio.get_running_loop().run_in_executor(None, self._download, url, p)
+            fut.set_result(data)
+        except Exception as e:
+            import urllib.error
+            if not isinstance(e, urllib.error.HTTPError):          # server answered = online; tile just missing
+                self.offline_until = time.monotonic() + 20      # no internet: stop trying for a while
+                log.info("tile fetch failed (%s); serving cache only for 20 s", e)
+            fut.set_result(None)
+        finally:
+            self.inflight.pop(p, None)
+        return fut.result()
+
+    def start_prefetch(self, src, bbox, zmin, zmax):
+        if self._job_task and not self._job_task.done():
+            raise ValueError("a download is already running")
+        tiles = list(tiles_for_bbox(*bbox, zmin, zmax))
+        if len(tiles) > 30000:
+            raise ValueError(f"{len(tiles)} tiles: choose a smaller area or lower zoom (limit 30000)")
+        self.job = {"src": src, "total": len(tiles), "done": 0, "cached": 0, "failed": 0, "running": True}
+        self.offline_until = 0.0
+        self._job_task = asyncio.get_running_loop().create_task(self._prefetch(src, tiles))
+        return self.job
+
+    async def _prefetch(self, src, tiles):
+        job = self.job
+        try:
+            for z, x, y in tiles:
+                if os.path.isfile(self.path(src, z, x, y)):
+                    job["cached"] += 1
+                elif await self.get(src, z, x, y) is None:
+                    job["failed"] += 1
+                job["done"] += 1
+        finally:
+            job["running"] = False
+
+    def cancel(self):
+        if self._job_task:
+            self._job_task.cancel()
+        if self.job:
+            self.job["running"] = False
+
+    def info(self):
+        return {"sources": [{"name": k, "title": v["title"], "maxzoom": v["maxzoom"], "bulk": v["bulk"]}
+                            for k, v in self.sources.items()],
+                "fetch": self.fetch, "online": self.fetch and time.monotonic() >= self.offline_until, "job": self.job}
+
+
 # ---------------------------------------------------------------- server
 COMPRESSIBLE = (".js", ".css", ".html", ".json", ".svg", ".txt")
 
@@ -363,6 +554,14 @@ class Bridge:
         self.links: Dict[str, Link] = {}
         self._gz: Dict[str, tuple] = {}
         self.started = time.time()
+        self.tilecache: Optional[TileCache] = None
+        if args.tile_cache.lower() != "off":
+            sources = {k: dict(v) for k, v in TILE_SOURCES.items()}
+            for item in args.tile_source or []:                 # NAME=URL template (override / add)
+                n, _, url = item.partition("=")
+                base = sources.get(n, {"title": n, "ext": "png", "maxzoom": 19, "bulk": False})
+                sources[n] = dict(base, url=url)
+            self.tilecache = TileCache(os.path.abspath(os.path.expanduser(args.tile_cache)), not args.no_tile_fetch, sources)
 
     def _response(self, status: int, body: bytes, ctype: str, extra: Optional[dict] = None) -> Response:
         h = Headers()
@@ -416,7 +615,51 @@ class Bridge:
                         tilesets.append({"name": n, **json.load(fh)})
         return {"bridge": self.args.name, "version": VERSION, "uptime_s": round(time.time() - self.started),
                 "key_required": bool(self.args.key), "links": [l.status() for l in self.links.values()],
-                "tilesets": tilesets, "host": socket.gethostname()}
+                "tilesets": tilesets, "tilecache": self.tilecache.info() if self.tilecache else None,
+                "host": socket.gethostname()}
+
+    async def _cached_tile(self, path: str) -> Response:
+        # /tiles/@SRC/Z/X/Y
+        parts = path.split("/")[2:]
+        tc = self.tilecache
+        if tc is None or len(parts) != 4:
+            return self._response(404, b"", "text/plain")
+        src = parts[0][1:]
+        y = parts[3].split(".")[0]
+        if src not in tc.sources or not (parts[1].isdigit() and parts[2].isdigit() and y.isdigit()):
+            return self._response(404, b"", "text/plain")
+        z, x, yy = int(parts[1]), int(parts[2]), int(y)
+        if z > 22 or x >= 2 ** z or yy >= 2 ** z:
+            return self._response(404, b"", "text/plain")
+        data = await tc.get(src, z, x, yy)
+        if data is None:
+            return self._response(204, b"", "text/plain", {"Cache-Control": "no-store"})
+        return self._response(200, data, "image/jpeg" if tc.sources[src]["ext"] == "jpg" else "image/png",
+                              {"Cache-Control": "max-age=604800"})
+
+    def _prefetch_api(self, request) -> Response:
+        from urllib.parse import parse_qs, urlsplit
+        q = {k: v[0] for k, v in parse_qs(urlsplit(request.path).query).items()}
+        tc = self.tilecache
+        if tc is None:
+            return self._response(404, b'{"error": "tile cache disabled"}', "application/json")
+        if self.args.key and q.get("key") != self.args.key:
+            return self._response(401, b'{"error": "key required"}', "application/json")
+        try:
+            if q.get("cancel"):
+                tc.cancel()
+                job = tc.job
+            else:
+                src = q.get("src", "satellite")
+                if src not in tc.sources or not tc.sources[src]["bulk"]:
+                    raise ValueError(f"'{src}' does not allow bulk download; pan the map to cache it instead")
+                bbox = [float(v) for v in q["bbox"].split(",")]
+                zmin, zmax = int(q.get("zmin", 1)), int(q.get("zmax", 18))
+                zmax = min(zmax, tc.sources[src]["maxzoom"])
+                job = tc.start_prefetch(src, bbox, max(0, zmin), zmax)
+            return self._response(200, json.dumps({"job": job}).encode(), "application/json")
+        except (KeyError, ValueError) as e:
+            return self._response(400, json.dumps({"error": str(e)}).encode(), "application/json")
 
     async def process_request(self, conn: ServerConnection, request):
         path = request.path.split("?")[0]
@@ -429,6 +672,10 @@ class Bridge:
             return None                     # proceed with the WebSocket handshake
         if path == "/api/bridge":
             return self._response(200, json.dumps(self.info()).encode(), "application/json")
+        if path == "/api/tiles/prefetch":
+            return self._prefetch_api(request)
+        if path.startswith("/tiles/@"):
+            return await self._cached_tile(path)
         if path.startswith("/tiles/"):
             return self._tile(path)
         return self._static(path, "gzip" in request.headers.get("Accept-Encoding", ""))
@@ -436,7 +683,9 @@ class Bridge:
     async def ws_handler(self, conn: ServerConnection):
         name = conn.request.path.split("?")[0][len("/link/"):]
         link = self.links[name]
-        link.clients.add(conn)
+        q = ClientQueue(conn)
+        link.clients[conn] = q
+        sender = asyncio.get_running_loop().create_task(q.run())
         peer = conn.remote_address[0] if conn.remote_address else "?"
         log.info("GCS client %s joined link %s", peer, name)
         try:
@@ -446,7 +695,10 @@ class Bridge:
         except ConnectionClosed:
             pass
         finally:
-            link.clients.discard(conn)
+            link.clients.pop(conn, None)
+            sender.cancel()
+            if q.dropped:
+                log.info("GCS client %s: %d bytes dropped (client too slow)", peer, q.dropped)
             log.info("GCS client %s left link %s", peer, name)
 
     async def main(self):
@@ -500,6 +752,10 @@ def parse_args(argv=None):
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--web", default=os.path.join(os.path.dirname(here), "web"))
     ap.add_argument("--tiles", default=None, help="offline tiles dir: <set>/{z}/{x}/{y}.png + metadata.json")
+    ap.add_argument("--tile-cache", default="~/.cache/duallink/tiles",
+                    help="map tile cache directory ('off' to disable). Tiles are fetched once while online, then served offline")
+    ap.add_argument("--no-tile-fetch", action="store_true", help="serve only tiles already in the cache (never go online)")
+    ap.add_argument("--tile-source", action="append", help="NAME=URL template {z}/{x}/{y} to add or override a tile source")
     ap.add_argument("--key", default=None, help="shared secret required by WebSocket clients")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap.parse_args(argv)

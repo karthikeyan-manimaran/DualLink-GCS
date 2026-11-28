@@ -190,3 +190,84 @@ def test_http_static_gzip_traversal_and_tiles(tmp_path):
         assert info["tilesets"][0]["name"] == "site"
     finally:
         br.stop()
+
+
+def test_tile_cache_fetches_once_then_serves_offline(tmp_path):
+    import http.server
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path.endswith("/404"):
+                self.send_response(404); self.end_headers(); return
+            body = b"\x89PNG tile " + self.path.encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    src = f"satellite=http://127.0.0.1:{up.server_address[1]}/{{z}}/{{x}}/{{y}}"
+    cache = tmp_path / "cache"
+    br = Bridge("x", "udpin:127.0.0.1:0", extra=("--tile-cache", str(cache), "--tile-source", src))
+    try:
+        url = f"http://{br.host}/tiles/@satellite/5/10/12"
+        assert urllib.request.urlopen(url).read() == b"\x89PNG tile /5/10/12"
+        assert urllib.request.urlopen(url).read() == b"\x89PNG tile /5/10/12"
+        assert hits == ["/5/10/12"]                                       # fetched once, then from disk
+        assert (cache / "satellite" / "5" / "10" / "12.jpg").is_file()
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"http://{br.host}/tiles/@nope/1/0/0")              # unknown source
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"http://{br.host}/tiles/@satellite/3/99/0")   # x out of range
+        # pre-download an area (2 zoom levels)
+        r = json.load(urllib.request.urlopen(f"http://{br.host}/api/tiles/prefetch?src=satellite&bbox=77.0,12.9,77.01,12.91&zmin=10&zmax=11"))
+        assert r["job"]["total"] >= 2
+        for _ in range(50):
+            job = json.load(urllib.request.urlopen(f"http://{br.host}/api/bridge"))["tilecache"]["job"]
+            if not job["running"]:
+                break
+            time.sleep(0.1)
+        assert job["done"] == job["total"] and job["failed"] == 0
+        with pytest.raises(urllib.error.HTTPError):                      # OSM: no bulk download
+            urllib.request.urlopen(f"http://{br.host}/api/tiles/prefetch?src=streets&bbox=0,0,1,1")
+    finally:
+        br.stop()
+    up.shutdown()
+    # offline: a new bridge that may not fetch still serves the cached tile, and 204 for the rest
+    br = Bridge("x", "udpin:127.0.0.1:0", extra=("--tile-cache", str(cache), "--no-tile-fetch"))
+    try:
+        assert urllib.request.urlopen(f"http://{br.host}/tiles/@satellite/5/10/12").read() == b"\x89PNG tile /5/10/12"
+        assert urllib.request.urlopen(f"http://{br.host}/tiles/@satellite/5/10/13").status == 204
+    finally:
+        br.stop()
+
+
+def test_serial_latency_is_event_driven(pty_pair):
+    """A frame written to the serial port reaches the WebSocket client within a
+    few ms (no read timeout to wait out)."""
+    master, path = pty_pair
+    br = Bridge("ser", f"serial:{path}:57600")
+    from websockets.asyncio.client import connect
+
+    async def run():
+        async with connect(f"ws://{br.host}/link/ser") as ws:
+            await asyncio.sleep(0.5)
+            lat = []
+            for i in range(20):
+                t0 = time.perf_counter()
+                os.write(master, mav_bytes(1))
+                got = b""
+                while len(got) < len(mav_bytes(1)):
+                    got += await asyncio.wait_for(ws.recv(), 2)
+                lat.append(time.perf_counter() - t0)
+                await asyncio.sleep(0.02)
+            return sorted(lat)
+    try:
+        time.sleep(1.0)
+        lat = asyncio.run(run())
+        assert lat[len(lat) // 2] < 0.015, lat                         # median well under the old 50 ms timeout
+    finally:
+        br.stop()
