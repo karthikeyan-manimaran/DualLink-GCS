@@ -1,0 +1,192 @@
+"""Link bridge: framing, serial (pty), auto-probe, UDP forward (router), key auth, HTTP."""
+import asyncio
+import gzip
+import json
+import os
+import random
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+os.environ.setdefault("MAVLINK20", "1")
+from pymavlink.dialects.v20 import ardupilotmega as apm  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "bridge"))
+import duallink_bridge as B  # noqa: E402
+from tests.harness import Bridge  # noqa: E402
+
+
+def mav_bytes(n=30, sysid=1, signed=False):
+    m = apm.MAVLink(None, srcSystem=sysid, srcComponent=1)
+    out = b""
+    for i in range(n):
+        out += m.heartbeat_encode(2, 12, 81, 0, 3).pack(m)
+        out += m.attitude_encode(i, 0.1, 0.2, 0.3, 0, 0, 0).pack(m)
+        out += m.statustext_encode(6, b"hello %d" % i).pack(m)
+    return out
+
+
+def test_frame_splitter_keeps_every_byte_and_finds_heartbeats():
+    data = b"\x00junk" + mav_bytes(20) + b"\xfe"            # garbage, frames, partial trailing byte
+    rng = random.Random(3)
+    sp = B.FrameSplitter()
+    out, i, hb = b"", 0, 0
+    while i < len(data):
+        n = rng.randint(1, 37)
+        for info, frame in sp.feed(data[i:i + n]):
+            out += frame
+            if info and info[2] == 0:
+                hb += 1
+        i += n
+    assert data.startswith(out) and len(data) - len(out) <= 1      # only the dangling byte is pending
+    assert hb == 20
+
+
+def test_heartbeat_crc_counter_rejects_corruption():
+    good = mav_bytes(3)
+    assert B.count_valid_heartbeats(good) == 3
+    bad = bytearray(good)
+    for k in range(len(bad)):
+        if bad[k] == 0xFD:
+            bad[k + 12] ^= 0xFF                                     # corrupt first heartbeat payload
+            break
+    assert B.count_valid_heartbeats(bytes(bad)) == 2
+    assert B.count_valid_heartbeats(bytes(random.Random(1).getrandbits(8) for _ in range(5000))) == 0
+
+
+@pytest.fixture
+def pty_pair():
+    master, slave = os.openpty()
+    path = os.ttyname(slave)
+    yield master, path
+    os.close(master)
+    os.close(slave)
+
+
+def test_probe_finds_mavlink_on_serial(pty_pair):
+    master, path = pty_pair
+    stop = threading.Event()
+
+    def feeder():
+        while not stop.is_set():
+            os.write(master, mav_bytes(1))
+            time.sleep(0.1)
+    th = threading.Thread(target=feeder, daemon=True)
+    th.start()
+    try:
+        found = B.probe_serial(devices=[path], bauds=[57600], seconds=2, log=lambda m: None)
+    finally:
+        stop.set()
+    assert found and found[0][0] == path and found[0][2] >= 2
+
+
+def test_probe_ignores_non_mavlink_serial(pty_pair):
+    master, path = pty_pair
+    os.write(master, bytes(range(256)) * 8)
+    assert B.probe_serial(devices=[path], bauds=[57600], seconds=1, log=lambda m: None) == []
+
+
+def ws_roundtrip(url, send=b"", seconds=2.0):
+    from websockets.asyncio.client import connect
+
+    async def run():
+        got = b""
+        async with connect(url) as ws:
+            if send:
+                await ws.send(send)
+            t0 = time.time()
+            while time.time() - t0 < seconds:
+                try:
+                    got += await asyncio.wait_for(ws.recv(), 0.3)
+                except asyncio.TimeoutError:
+                    pass
+        return got
+    return asyncio.run(run())
+
+
+def test_serial_link_both_directions(pty_pair):
+    master, path = pty_pair
+    br = Bridge("ser", f"serial:{path}:57600")
+    try:
+        time.sleep(1.0)
+        stop = threading.Event()
+        threading.Thread(target=lambda: [os.write(master, mav_bytes(1)) or time.sleep(0.1) for _ in range(30) if not stop.is_set()],
+                         daemon=True).start()
+        gcs = apm.MAVLink(None, srcSystem=255, srcComponent=190)
+        cmd = gcs.command_long_encode(1, 1, 400, 0, 1, 0, 0, 0, 0, 0, 0).pack(gcs)
+        got = ws_roundtrip(f"ws://{br.host}/link/ser", send=cmd, seconds=2.0)
+        stop.set()
+        p = apm.MAVLink(None)
+        msgs = p.parse_buffer(got) or []
+        assert sum(1 for m in msgs if m.get_type() == "HEARTBEAT") >= 5          # vehicle -> GCS
+        os.set_blocking(master, False)
+        back = b""
+        for _ in range(20):
+            try:
+                back += os.read(master, 4096)
+            except BlockingIOError:
+                time.sleep(0.05)
+        assert cmd in back                                                     # GCS -> vehicle
+        info = json.load(urllib.request.urlopen(f"http://{br.host}/api/bridge"))
+        assert info["links"][0]["vehicle"] == {"sysid": 1, "compid": 1}
+    finally:
+        br.stop()
+
+
+def test_udp_link_forward_router_and_key():
+    vport = Bridge_free_port()
+    fport = Bridge_free_port()
+    vehicle = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)          # pretend autopilot sending to the bridge
+    companion = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)        # other onboard software
+    companion.bind(("127.0.0.1", fport))
+    companion.settimeout(2)
+    br = Bridge("wifi", f"udpin:127.0.0.1:{vport}", extra=("--forward", f"wifi=udpout:127.0.0.1:{fport}", "--key", "s3cret"))
+    try:
+        time.sleep(0.8)
+        vehicle.sendto(mav_bytes(2), ("127.0.0.1", vport))
+        data, _ = companion.recvfrom(65535)                             # forwarded frame by frame
+        assert apm.MAVLink(None).parse_buffer(data)
+        companion.sendto(b"\xfd" + bytes(20), ("127.0.0.1", fport))   # not used; just ensure no crash
+        with pytest.raises(Exception):
+            ws_roundtrip(f"ws://{br.host}/link/wifi", seconds=0.3)       # no key -> rejected
+        vehicle.sendto(mav_bytes(1), ("127.0.0.1", vport))
+        got = ws_roundtrip(f"ws://{br.host}/link/wifi?key=s3cret", seconds=0.5)
+        assert isinstance(got, bytes)
+        info = json.load(urllib.request.urlopen(f"http://{br.host}/api/bridge"))
+        assert info["key_required"] is True and info["links"][0]["forwards"]
+    finally:
+        br.stop(); vehicle.close(); companion.close()
+
+
+def Bridge_free_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def test_http_static_gzip_traversal_and_tiles(tmp_path):
+    t = tmp_path / "tiles" / "site" / "3" / "4"
+    t.mkdir(parents=True)
+    (t / "5.png").write_bytes(b"\x89PNG fake")
+    (tmp_path / "tiles" / "site" / "metadata.json").write_text(json.dumps({"bounds": [0, 0, 1, 1], "maxzoom": 18}))
+    br = Bridge("x", "udpin:127.0.0.1:0", extra=("--tiles", str(tmp_path / "tiles")))
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(f"http://{br.host}/js/mavlink/codec.js", headers={"Accept-Encoding": "gzip"}))
+        assert r.headers["Content-Encoding"] == "gzip" and b"MAV" in gzip.decompress(r.read())
+        assert b"<!doctype html>" in urllib.request.urlopen(f"http://{br.host}/").read()
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"http://{br.host}/../bridge/duallink_bridge.py")
+        assert urllib.request.urlopen(f"http://{br.host}/tiles/site/3/4/5.png").read() == b"\x89PNG fake"
+        assert urllib.request.urlopen(f"http://{br.host}/tiles/site/3/4/6.png").status == 204
+        info = json.load(urllib.request.urlopen(f"http://{br.host}/api/bridge"))
+        assert info["tilesets"][0]["name"] == "site"
+    finally:
+        br.stop()

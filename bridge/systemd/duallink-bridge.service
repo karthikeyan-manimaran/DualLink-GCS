@@ -1,0 +1,22 @@
+# Wi-Fi-link bridge on the companion computer (e.g. Jetson Orin Nano).
+# Install:  sudo cp bridge/systemd/duallink-bridge.service /etc/systemd/system/
+#           (edit User, paths and the --link line), then
+#           sudo systemctl daemon-reload && sudo systemctl enable --now duallink-bridge
+#
+# --link wifi=serial:/dev/ttyTHS1:921600   Pixhawk TELEM2 (MAV_1_CONFIG=TELEM2, MAV_1_MODE=Onboard)
+# --forward wifi=udpout:127.0.0.1:14560    share the Pixhawk with other onboard software
+#                                          (that program listens on udpin:0.0.0.0:14560)
+# --tiles /home/USER/gcs_tiles             offline map tiles for the GCS
+[Unit]
+Description=DualLink GCS bridge (Wi-Fi link)
+After=network-online.target
+
+[Service]
+User=USER
+WorkingDirectory=/home/USER/DualLink-GCS
+ExecStart=/usr/bin/python3 bridge/duallink_bridge.py --name drone-wifi --link wifi=serial:/dev/ttyTHS1:921600 --forward wifi=udpout:127.0.0.1:14560 --port 8765 --tiles /home/USER/gcs_tiles
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
