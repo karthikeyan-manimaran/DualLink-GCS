@@ -133,16 +133,35 @@ SERIAL_CANDIDATES = ["/dev/ttyHS0", "/dev/ttyHS1", "/dev/ttyHS2", "/dev/ttyMSM1"
 BAUDS = [57600, 115200, 921600, 460800, 230400, 38400, 19200]
 
 
-def probe_serial(devices=None, bauds=None, seconds=2.5, log=print):
-    """Find serial ports carrying MAVLink. Returns [(device, baud, heartbeats)]."""
+def all_serial_devices():
+    """Every hardware-looking serial device node (ttyHS*, ttyMSM*, ttyS*, ttyUSB*, ...),
+    not virtual consoles or pseudo terminals."""
     import glob
+    import re
+    out = set(d for d in SERIAL_CANDIDATES if os.path.exists(d))
+    for d in glob.glob("/dev/tty*"):
+        n = os.path.basename(d)
+        if re.match(r"^tty[A-Za-z]+[A-Za-z_]*\d+$", n) and not re.match(r"^tty(p|q|r|s|t|u|v|w|x|y|z|a|b|c|d|e)[0-9a-f]$", n):
+            out.add(d)
+    return sorted(out)
+
+
+def probe_serial(devices=None, bauds=None, seconds=2.5, log=print, report=None):
+    """Find serial ports carrying MAVLink. Returns [(device, baud, heartbeats)].
+    A port that stays silent at the first baud is not tried at the others (any
+    baud shows SOME bytes when data flows), which keeps a full scan short.
+    report (optional dict) receives per-device outcome: 'no-permission' |
+    'silent' | 'data-no-mavlink' | 'mavlink' | 'error: ...'."""
     import serial
-    devs = devices or sorted(set([d for d in SERIAL_CANDIDATES if os.path.exists(d)] + glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")))
+    devs = devices or all_serial_devices()
     found = []
     for d in devs:
         if not os.access(d, os.R_OK | os.W_OK):
             log(f"  {d}: no permission (ls -l {d})")
+            if report is not None:
+                report[d] = "no-permission"
             continue
+        total = 0
         for b in bauds or BAUDS:
             try:
                 with serial.Serial(d, b, timeout=0.2) as ser:
@@ -152,13 +171,56 @@ def probe_serial(devices=None, bauds=None, seconds=2.5, log=print):
                         if count_valid_heartbeats(buf) >= 2:
                             break
                 hb = count_valid_heartbeats(buf)
+                total += len(buf)
                 log(f"  {d} @ {b}: {len(buf)} bytes, {hb} valid heartbeats")
                 if hb:
                     found.append((d, b, hb))
+                    if report is not None:
+                        report[d] = f"mavlink @ {b}"
                     break
+                if not buf:
+                    if report is not None:
+                        report[d] = "silent"
+                    break
+                if report is not None:
+                    report[d] = "data-no-mavlink"
             except Exception as e:
                 log(f"  {d} @ {b}: {e}")
+                if report is not None:
+                    report[d] = f"error: {e}"
                 break
+    return found
+
+
+def probe_udp(ports=(14550, 14551, 14552, 14555, 14540), seconds=4.0, log=print):
+    """Listen on the usual MAVLink UDP ports (some handsets forward telemetry
+    over their internal network instead of a serial port)."""
+    socks, found = [], []
+    for p in ports:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind(("0.0.0.0", p))
+            s.setblocking(False)
+            socks.append((p, s, bytearray(), set()))
+        except OSError as e:
+            log(f"  udp {p}: {e} (another app is using it; close it and retry)")
+            s.close()
+    t0 = time.time()
+    while time.time() - t0 < seconds and socks:
+        for p, s, buf, peers in socks:
+            try:
+                data, addr = s.recvfrom(65535)
+                buf += data
+                peers.add(addr[0])
+            except (BlockingIOError, OSError):
+                pass
+        time.sleep(0.01)
+    for p, s, buf, peers in socks:
+        hb = count_valid_heartbeats(bytes(buf))
+        log(f"  udp {p}: {len(buf)} bytes, {hb} valid heartbeats" + (f" from {', '.join(sorted(peers))}" if peers else ""))
+        if hb:
+            found.append((p, hb))
+        s.close()
     return found
 
 
@@ -764,11 +826,33 @@ def parse_args(argv=None):
 def main(argv=None):
     a = parse_args(argv)
     if a.probe:
-        print("Scanning serial ports for MAVLink heartbeats (CRC-checked)...")
-        found = probe_serial()
-        print("\nFound:" if found else "\nNo MAVLink found on any accessible serial port.")
+        print("Scanning ALL serial ports for MAVLink heartbeats (CRC-checked)...")
+        rep = {}
+        found = probe_serial(report=rep)
+        print("\nListening on MAVLink UDP ports...")
+        ufound = probe_udp()
+        print("\n=== Result ===")
         for d, b, n in found:
-            print(f"  --link radio=serial:{d}:{b}")
+            print(f"  MAVLink on {d} at {b} baud  ->  --link radio=serial:{d}:{b}")
+        for p, n in ufound:
+            print(f"  MAVLink on UDP port {p}  ->  --link radio=udpin:0.0.0.0:{p}")
+        if not found and not ufound:
+            noperm = [d for d, r in rep.items() if r == "no-permission"]
+            data = [d for d, r in rep.items() if r == "data-no-mavlink"]
+            silent = [d for d, r in rep.items() if r == "silent"]
+            print("  No MAVLink found.")
+            if data:
+                print(f"  Ports with data but no MAVLink (wrong baud or not telemetry): {' '.join(data)}")
+            if silent:
+                print(f"  Accessible but silent: {' '.join(silent)}")
+            if noperm:
+                print(f"  NOT accessible (Android permission): {' '.join(noperm)}")
+                print("  -> the telemetry port is probably one of these. Needs root (su -c chmod 666 <port>)")
+                print("     or the vendor's own app; see docs/dual_link.md 'If the H12 serial port is not accessible'.")
+            if not rep:
+                print("  No serial devices found at all.")
+            print("  Also check: drone powered and bound to this H12, the Skydroid/QGC app closed,")
+            print("  and the air unit's telemetry baud = the Pixhawk's SER_TEL1_BAUD.")
         return
     if not a.link:
         raise SystemExit("give at least one --link (or --probe)")
