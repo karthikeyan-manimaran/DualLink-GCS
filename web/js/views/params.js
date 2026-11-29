@@ -9,12 +9,12 @@
   V.mount = function (host) {
     root = host;
     var P = GCS.vehicle.params;
-    q = h('input', { class: 'input', placeholder: 'Search name or description', style: { width: '260px' }, oninput: function () { shown = 300; renderTable(); } });
+    q = h('input', { class: 'input param-search', type: 'search', placeholder: 'Search name or description', oninput: function () { shown = 300; renderTable(); } });
     modOnly = h('input', { type: 'checkbox', onchange: function () { shown = 300; renderTable(); } });
-    stateEl = h('span', { class: 'dim' });
+    stateEl = h('span', { class: 'dim param-state' });
     var bar = h('div', { class: 'row wrap param-bar', style: { padding: '10px 12px', borderBottom: '1px solid var(--line)' } },
-      h('button', { class: 'btn primary sm', onclick: refresh }, GCS.icon('refresh'), 'Load from vehicle'), q,
-      h('label', { class: 'check' }, modOnly, 'Changed from default'),
+      h('button', { class: 'btn primary sm', onclick: refresh, title: 'Load from vehicle' }, GCS.icon('refresh'), 'Load', h('span', { class: 'long' }, ' from vehicle')), q,
+      h('label', { class: 'check', title: 'Only parameters changed from their default' }, modOnly, 'Changed', h('span', { class: 'long' }, ' from default')),
       h('button', { class: 'btn sm', onclick: saveFile }, GCS.icon('save'), 'Save file'),
       h('button', { class: 'btn sm', onclick: loadFile }, GCS.icon('open'), 'Load / compare file'),
       h('button', { class: 'btn sm', onclick: loadMeta }, GCS.icon('info'), 'Metadata…'),

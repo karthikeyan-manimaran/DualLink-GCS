@@ -279,6 +279,7 @@ canvas.chart { width: 100%; height: 180px; display: block; background: var(--bg)
 .inspector .list { width: 300px; overflow-y: auto; border-right: 1px solid var(--line); }
 .inspector .detail { flex: 1 1 auto; overflow-y: auto; padding: 0 12px; }
 .param-layout { display: flex; height: calc(100vh - var(--tb) - 120px); }
+.param-search { width: 260px; }
 .param-groups { width: 220px; flex: 0 0 220px; overflow-y: auto; border-right: 1px solid var(--line); }
 .param-groups a { display: block; padding: 7px 12px; color: var(--fg); text-decoration: none; font-size: 13px; cursor: pointer; }
 .param-groups a.active { background: var(--bg3); box-shadow: inset 3px 0 0 var(--accent); }
@@ -329,8 +330,10 @@ canvas.chart { width: 100%; height: 180px; display: block; background: var(--bg)
 .compact .param-bar .btn:not(.primary) { font-size: 0; min-width: 48px; padding: 0 12px; }   /* icon-only on handsets */
 .compact .param-bar .btn:not(.primary) .ico { margin: 0; width: 22px; height: 22px; }
 .compact .param-bar { flex-wrap: nowrap; }
-.compact .param-bar .input { min-width: 0; flex: 1 1 auto; }
-.compact .param-bar > span:last-child { white-space: nowrap; font-size: 12px; }
+.compact .param-bar { padding: 6px 8px !important; }
+.compact .param-bar .long, .compact .param-bar .param-state, .compact .param-bar .spacer { display: none; }
+.compact .param-bar .param-search { flex: 1 1 auto; min-width: 150px; width: auto; min-height: 42px; font-size: 15px; }
+.compact .param-bar .check { white-space: nowrap; font-size: 13px; }
 .compact .tb-mode .v { max-width: 118px; overflow: hidden; text-overflow: ellipsis; }
 .compact .tb-batt-v { display: none; }
 .compact .tb-kill .ico { width: 18px; height: 18px; color: #fff; }
@@ -469,7 +472,7 @@ canvas.chart { width: 100%; height: 180px; display: block; background: var(--bg)
 .compact .link-list td:nth-child(2) .input { width: 96px !important; }
 .compact .link-list td:nth-child(4) .input { width: 56px; }
 /* dialogs, toasts */
-.compact #toasts { left: auto; right: 150px; top: 50px; bottom: auto; width: 260px; }
+.compact #toasts { left: auto; right: 58px; top: auto; bottom: 8px; width: 250px; }   /* bottom right: never over search bars or tabs */
 .compact .toast { padding: 6px 10px; font-size: 13px; margin-top: 4px; }
 .compact .slide-panel { bottom: 6px; padding: 10px 14px; width: 96%; }
 .compact .slide-title { font-size: 17px; }
