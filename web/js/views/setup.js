@@ -210,7 +210,8 @@
 
   /* ------------------------------------------------------------ radio */
   function radio() {
-    var c = card('RC channels', 'rc'), info = h('div', { class: 'kv', style: { marginBottom: '10px' } }), bars = h('div');
+    var c = card('RC channels', 'rc'), info = h('div', { class: 'kv', style: { marginBottom: '10px' } }), bars = h('div', { class: 'rc-bars' });
+    c.classList.add('wide');
     c.appendChild(info); c.appendChild(bars);
     pane.appendChild(h('div', { class: 'cards' }, c));
     var meters = [];

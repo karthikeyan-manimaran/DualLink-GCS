@@ -115,6 +115,11 @@
     applyLayout();
     GCS.bus.on('settings', function (k) { if (k === 'theme') applyTheme(); if (k === 'layout') applyLayout(); });
     window.addEventListener('resize', applyLayout);
+    // handset: tap a shortened help text to read all of it
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.matches && document.body.classList.contains('compact') && t.matches('.card > p.dim')) t.classList.toggle('open');
+    });
     autoFullscreen();
     GCS.links = new GCS.core.LinkManager();
     GCS.vehicle = new GCS.core.Vehicle();

@@ -92,7 +92,7 @@
   /* ------------------------------------------------------------ links */
   function links() {
     var S = GCS.settings;
-    var bridges = h('div'), list = h('div');
+    var bridges = h('div', { class: 'bridge-list' }), list = h('div', { class: 'link-list' });
     var addInp = h('input', { class: 'input', placeholder: 'host:port  (only if not found automatically)', style: { width: '280px' } });
     var keyInp = h('input', { class: 'input', placeholder: 'key (optional)', style: { width: '160px' } });
     var fo = h('input', { type: 'checkbox', checked: S.get('autoFailover'), onchange: function () { S.set('autoFailover', this.checked); } });

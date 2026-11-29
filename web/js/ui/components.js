@@ -12,7 +12,8 @@
     var box = GCS.$('#toasts');
     var t = h('div', { class: 'toast ' + (kind || '') }, h('b', null, title), detail ? h('span', null, detail) : null);
     box.appendChild(t);
-    while (box.children.length > 4) box.removeChild(box.firstChild);
+    var max = document.body.classList.contains('compact') ? 2 : 4;     // small screens: keep the page visible
+    while (box.children.length > max) box.removeChild(box.firstChild);
     setTimeout(function () { t.classList.add('out'); setTimeout(function () { t.remove(); }, 300); }, ms || (kind === 'bad' ? 8000 : 4000));
   };
   GCS.result = function (label, r) {
