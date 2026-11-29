@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- DualLink GCS for the Skydroid H12 (Android 8.1). A full-screen WebView on
-     the local radio bridge (run by Termux), with Wi-Fi power saving disabled
-     while the app is open. -->
+<!-- DualLink GCS. Skydroid H12: full-screen GCS on the local radio bridge
+     (Termux) plus the drone's Wi-Fi bridge. Phones/tablets: the GCS from the
+     drone's Wi-Fi bridge. Wi-Fi power saving is disabled while it is open. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.duallink.gcs"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="1.1">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="27" />
 

@@ -20,9 +20,13 @@ cat <<'EOF'
 
 Next:
   * Put the device found above into ~/DualLink-GCS/bridge/android/radio.conf (DEVICE=... BAUD=...).
+    Skydroid H12: DEVICE=/dev/ttyHS0 BAUD=4000000 (already the default).
     If nothing was found: see docs/dual_link.md ("H12 serial port not accessible").
   * Start now:   bash ~/DualLink-GCS/bridge/android/boot_radio_bridge.sh
   * It also starts automatically at boot (Termux:Boot).
-  * In Chrome:   http://127.0.0.1:8765/?bridge=192.168.50.1:8765
-                 (the second bridge is the drone's Wi-Fi bridge on the Jetson)
+  * Allow the DualLink app to start the bridge:
+                 echo "allow-external-apps = true" >> ~/.termux/termux.properties
+  * Open the DualLink GCS app (android-app/DualLink-GCS.apk), or in Chrome:
+                 http://127.0.0.1:8765/?bridge=<companion-ip>:8765
+                 (the second bridge is the drone's Wi-Fi bridge on the companion computer)
 EOF

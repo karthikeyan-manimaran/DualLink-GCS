@@ -13,7 +13,9 @@ public class BootReceiver extends BroadcastReceiver {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    if (!Bridge.running()) Bridge.start(ctx.getApplicationContext());
+                    Context app = ctx.getApplicationContext();
+                    // only on a handset with the radio bridge (Termux); phones have nothing to start
+                    if (Bridge.termuxInstalled(app) && !Bridge.localRunning()) Bridge.startLocal(app);
                 } finally {
                     pr.finish();
                 }
