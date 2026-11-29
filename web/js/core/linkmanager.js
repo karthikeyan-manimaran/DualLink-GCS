@@ -117,8 +117,11 @@
       else delete self._healthySince[l.url];
     });
     var pinned = GCS.settings.get('preferredLink');
+    // rank: priority, but a slow link (smoothed round trip > 150 ms) loses to a fast one
+    var fastFirst = GCS.settings.get('preferFast') !== false;
+    var rank = function (l) { return l.priority + (fastFirst && l.slow ? 1000 : 0); };
     var cand = this.links.filter(function (l) { return l.enabled && l.healthy(); })
-      .sort(function (a, b) { return a.priority - b.priority; });
+      .sort(function (a, b) { return rank(a) - rank(b); });
     var next = this.primary;
     if (pinned && pinned !== 'auto') {
       var p = this.find(pinned);
@@ -127,9 +130,13 @@
       else if (cand.length) next = cand[0];
     } else if (!this.primary || !this.primary.healthy()) {
       next = cand.length ? cand[0] : this.primary;           // immediate failover
-    } else if (cand.length && cand[0] !== this.primary && cand[0].priority < this.primary.priority
-               && now - this._healthySince[cand[0].url] > 3000) {
-      next = cand[0];                                         // switch back after 3 s healthy
+    } else if (cand.length && cand[0] !== this.primary && rank(cand[0]) < rank(this.primary)) {
+      // a better link (higher priority, or fast while the primary is slow):
+      // switch once it has been healthy AND better for 3 s (no flapping)
+      if (this._better !== cand[0]) { this._better = cand[0]; this._betterSince = now; }
+      if (now - this._betterSince > 3000 && now - this._healthySince[cand[0].url] > 3000) next = cand[0];
+    } else {
+      this._better = null;
     }
     if (!next) {                                              // nothing healthy yet: any open link
       var open = this.links.filter(function (l) { return l.state === 'open'; })

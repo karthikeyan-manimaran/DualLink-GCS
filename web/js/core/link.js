@@ -25,7 +25,7 @@
 
   Link.prototype.resetStats = function () {
     this.stats = { rxBytes: 0, txBytes: 0, rxPkts: 0, txPkts: 0, lastRx: null, lastVehicleHb: null,
-                   rxBps: 0, pps: 0, lossPct: null, rttMs: null, rssi: null, remrssi: null, noise: null,
+                   rxBps: 0, pps: 0, lossPct: null, rttMs: null, rttAvg: null, rssi: null, remrssi: null, noise: null,
                    rates: {}, openedAt: null, failures: 0 };
     this._win = { t: nowMs(), bytes: 0, pkts: 0, counts: {} };
     this._seqs = {};
@@ -97,6 +97,7 @@
     if (msg._name === 'TIMESYNC' && msg.tc1 !== 0 && this._tsSent && Math.abs(msg.ts1 - this._tsSent) < 1) {
       s.rttMs = Math.round((nowMs() * 1e6 - this._tsSent) / 1e4) / 100;
       this._tsSent = null;
+      this._rttSample(s.rttMs);
     }
     if (msg._name === 'RADIO_STATUS') { s.rssi = msg.rssi; s.remrssi = msg.remrssi; s.noise = msg.noise; }
     this.emit('message', msg, pkt);
@@ -116,10 +117,21 @@
       L.rx = Math.floor(L.rx / 2); L.lost = Math.floor(L.lost / 2);   // decaying window
     }
     this._win = { t: now, bytes: 0, pkts: 0, counts: {} };
+    if (this._tsSent) this._rttSample(1000);          // last probe unanswered for a second: count as slow
     if (this.state === 'open' && s.lastVehicleHb !== null) {
       this._tsSent = Math.round(nowMs() * 1e6);
       this.send('TIMESYNC', { tc1: 0, ts1: this._tsSent, target_system: 0, target_component: 0 });
     }
+  };
+
+  /* Smoothed round trip (GCS -> autopilot -> GCS). A link becomes "slow" above
+   * 150 ms and fast again below 100 ms (hysteresis); the link manager prefers a
+   * fast link over a slow one. */
+  Link.prototype._rttSample = function (ms) {
+    var s = this.stats;
+    s.rttAvg = s.rttAvg === null || s.rttAvg === undefined ? ms : s.rttAvg * 0.7 + ms * 0.3;
+    if (s.rttAvg > 150) this.slow = true;
+    else if (s.rttAvg < 100) this.slow = false;
   };
 
   /* error reported by the bridge for this link's source (e.g. serial port missing, UDP port in use) */
@@ -166,6 +178,7 @@
     if (this.stats.lossPct !== null) q -= Math.min(70, this.stats.lossPct * 3);
     var age = this.hbAge();
     if (age > 1.2) q -= 30;
+    if (this.slow) q -= 30;
     if (this.stats.rssi !== null && this.stats.rssi < 255) q = Math.min(q, this.stats.rssi / 2.54);
     return Math.max(5, Math.round(q));
   };

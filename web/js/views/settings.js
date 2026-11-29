@@ -73,6 +73,9 @@
         } }, GCS.icon('plus'), 'Add bridge'))),
       h('div', { class: 'card' }, h('h3', null, GCS.icon('shield'), 'Failover'),
         h('label', { class: 'check' }, fo, 'Automatic failover between links'),
+        h('label', { class: 'check', style: { marginTop: '6px' } },
+          h('input', { type: 'checkbox', checked: S.get('preferFast') !== false, onchange: function () { S.set('preferFast', this.checked); } }),
+          'Prefer the faster link (a link whose round trip stays above 150 ms gives way to a faster one)'),
         GCS.field('Preferred link', pref),
         h('p', { class: 'dim', style: { fontSize: '13px' } }, 'Auto: the healthy link with the lowest priority number is primary (Wi-Fi 10, radio 20 by default). ' +
           'If it loses the vehicle, the next healthy link takes over immediately; switching back waits until the better link has been stable for 3 s. ' +
