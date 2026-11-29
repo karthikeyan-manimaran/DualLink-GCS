@@ -130,7 +130,7 @@ def count_valid_heartbeats(data: bytes) -> int:
 SERIAL_CANDIDATES = ["/dev/ttyHS0", "/dev/ttyHS1", "/dev/ttyHS2", "/dev/ttyMSM1", "/dev/ttyMT1", "/dev/ttyMT2",
                      "/dev/ttyS1", "/dev/ttyS2", "/dev/ttyS3", "/dev/ttyTHS0", "/dev/ttyTHS1", "/dev/ttyAMA0",
                      "/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyACM0", "/dev/ttyACM1"]
-BAUDS = [57600, 115200, 921600, 460800, 230400, 38400, 19200]
+BAUDS = [57600, 115200, 921600, 460800, 230400, 38400, 19200, 4000000, 2000000, 1500000]   # 4000000: Skydroid H12 /dev/ttyHS0
 
 
 def all_serial_devices():

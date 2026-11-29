@@ -53,9 +53,11 @@ python3 bridge/duallink_bridge.py --name drone-wifi --link wifi=serial:/dev/ttyA
 ## Skydroid H12 (RF bridge)
 
 The H12 handset receives the air unit's telemetry over its radio and exposes it
-to Android as an **internal serial port**. The bundled ground-station app uses
-it, often `/dev/ttyHS1` at 57600, but this varies with the firmware, hence
-`--probe`. Chrome cannot open serial ports, so a small bridge in Termux relays
+to Android as an **internal serial port**. On the Skydroid H12 (Android 8.1) it
+is **`/dev/ttyHS0` at 4000000 baud** (verified with a TX-RX loopback on the air
+unit: 7-20 ms round trip); `/dev/ttyHS1` is not the telemetry channel. The air
+unit's telemetry UART baud is separate and must match the Pixhawk's
+`SER_TELx_BAUD`. Other handsets differ, hence `--probe`. Chrome cannot open serial ports, so a small bridge in Termux relays
 it to the browser:
 
 1. Install **Termux** and **Termux:Boot** from F-Droid. Both support Android 7+.
