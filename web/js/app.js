@@ -56,6 +56,25 @@
     if (GCS.map) GCS.map.invalidate();
   }
 
+  /* Handset menu (replaces the side rail on small screens) */
+  GCS.navDrawer = function () {
+    var h = GCS.h, cur = (location.hash || '#fly').slice(1).split('/')[0];
+    var bg = h('div', { class: 'nav-drawer-bg' }), d = h('div', { class: 'nav-drawer' });
+    var close = function () { bg.remove(); d.remove(); window.removeEventListener('hashchange', close); };
+    window.addEventListener('hashchange', close);
+    bg.onclick = close;
+    var hb = function (icon, title, fn) { return h('button', { class: 'btn', title: title, onclick: function () { close(); fn(); } }, GCS.icon(icon)); };
+    d.appendChild(h('div', { class: 'head' }, h('span', null, 'Dual', h('b', null, 'Link')), h('span', { class: 'spacer' }),
+      hb('bell', 'Vehicle messages', function () { GCS.toolbar.messages(); }),
+      hb('sun', 'Sunlight / dark theme', function () { GCS.settings.set('theme', GCS.settings.get('theme') === 'sunlight' ? 'dark' : 'sunlight'); }),
+      hb('expand', 'Fullscreen', function () { GCS.fullscreen.toggle(); })));
+    VIEWS.forEach(function (v) {
+      d.appendChild(h('a', { href: '#' + v.id, class: v.id === cur ? 'active' : '', onclick: close }, GCS.icon(v.icon), v.label));
+    });
+    document.body.appendChild(bg);
+    document.body.appendChild(d);
+  };
+
   /* Fullscreen gives the map the browser bar's height back (Chrome 66: webkit prefix) */
   GCS.fullscreen = {
     active: function () { return !!(document.fullscreenElement || document.webkitFullscreenElement); },

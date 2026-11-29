@@ -25,6 +25,8 @@
 
   T.init = function () {
     var tb = GCS.$('#toolbar');
+    // handset layout: the views are in this menu instead of the side rail
+    tb.appendChild(h('div', { class: 'tb-chip tb-menu', title: 'Menu', onclick: function () { GCS.navDrawer(); } }, GCS.icon('menu')));
     tb.appendChild(h('div', { class: 'tb-brand' }, h('span', null, 'Dual', h('b', null, 'Link'))));
     tb.appendChild(chip('mode', null, 'Flight mode', T.modeMenu, 'tb-mode'));
     tb.appendChild(chip('armed', 'power', 'State', null, 'tb-armed'));
@@ -40,6 +42,9 @@
     tb.appendChild(bell);
     var fs = h('div', { class: 'tb-chip tb-fs', title: 'Fullscreen', onclick: function () { GCS.fullscreen.toggle(); } }, GCS.icon('expand'));
     tb.appendChild(fs);
+    // handset layout: emergency stop always one tap away (still needs the typed confirmation)
+    tb.appendChild(h('div', { class: 'tb-chip tb-kill', title: 'Emergency motor stop', onclick: function () { if (GCS.flyKill) GCS.flyKill(); } },
+      GCS.icon('kill'), h('span', null, 'KILL')));
     GCS.vehicle.on('update', T.update);
     GCS.links.on('links', T.renderLinks);
     GCS.links.on('primary', T.renderLinks);
@@ -85,7 +90,16 @@
     GCS.setText(els.gps.v, fix === undefined ? '--' : (s.gps_fix_name + ' ' + GCS.fmt(s.satellites)));
     state(els.gps, fix === undefined ? null : (fix >= 3 ? 'ok' : (fix >= 2 ? 'warn' : 'bad')));
     var pct = s.battery_pct;
-    GCS.setText(els.batt.v, s.battery_v === undefined ? '--' : (GCS.fmt(pct, 0, '%') + ' ' + GCS.fmt(s.battery_v, 1, 'V')));
+    if (s.battery_v === undefined) { els.battPct = null; els.batt.v._t = null; GCS.setText(els.batt.v, '--'); }
+    else {
+      if (!els.battPct) {                          // "54 %" + "23.0 V" (the voltage is hidden on handsets)
+        GCS.clear(els.batt.v); els.batt.v._t = null;
+        els.battPct = h('span'); els.battV = h('span', { class: 'tb-batt-v' });
+        els.batt.v.appendChild(els.battPct); els.batt.v.appendChild(els.battV);
+      }
+      GCS.setText(els.battPct, GCS.fmt(pct, 0, '%'));
+      GCS.setText(els.battV, ' ' + GCS.fmt(s.battery_v, 1, 'V'));
+    }
     state(els.batt, pct === undefined || pct === null ? null : (pct > 35 ? 'ok' : (pct > 20 ? 'warn' : 'bad')));
     GCS.setText(els.rc.v, s.rc_count === undefined ? '--' : (s.rc_count ? (s.rc_rssi !== null && s.rc_rssi !== undefined ? Math.round(s.rc_rssi / 2.54) + '%' : s.rc_count + ' ch') : 'none'));
     state(els.rc, s.rc_count === undefined ? null : (s.rc_count ? 'ok' : 'warn'));

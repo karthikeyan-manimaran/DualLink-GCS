@@ -181,12 +181,16 @@
                     extra: GCS.field('New altitude above home (m)', alt) }, function () { return v.changeAltitude(parseFloat(alt.value)); });
     }));
     actionsEl.appendChild(act('Center', 'center', function () { GCS.map.centerVehicle(); }));
-    actionsEl.appendChild(act('Kill', 'kill', function () {
+    actionsEl.appendChild(act('Kill', 'kill', killAction, 'kill'));
+  }
+
+  function killAction() {
+      var v = GCS.vehicle;
       if (!needVehicle()) return;
       GCS.typedConfirm('EMERGENCY MOTOR STOP', 'All motors stop <b>immediately</b>. In flight the vehicle will <b>fall</b>. Use only to prevent injury.', 'KILL')
         .then(function (ok) { if (ok) v.arm(false, true).then(function (r) { GCS.result('Emergency stop', r); }); });
-    }, 'kill'));
-  }
+    }
+  GCS.flyKill = function () { killAction(); };
 
   function onMapClick(ll) {
     if (!gotoMode) return;
@@ -211,7 +215,7 @@
         h('button', { class: 'btn sm ghost', onclick: chooseValues }, 'Edit')));
       valuesEl.appendChild(h('div', { class: 'grid', onclick: function () { if (GCS.isCompact()) chooseValues(); } }));
     }
-    if (GCS.isCompact()) keys = keys.slice(0, 6);
+    if (GCS.isCompact()) keys = keys.slice(0, 4);        // handset: 4 large values
     var grid = valuesEl.lastChild;
     if (grid.children.length !== keys.length) {
       GCS.clear(grid);

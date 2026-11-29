@@ -12,7 +12,7 @@
     q = h('input', { class: 'input', placeholder: 'Search name or description', style: { width: '260px' }, oninput: function () { shown = 300; renderTable(); } });
     modOnly = h('input', { type: 'checkbox', onchange: function () { shown = 300; renderTable(); } });
     stateEl = h('span', { class: 'dim' });
-    var bar = h('div', { class: 'row wrap', style: { padding: '10px 12px', borderBottom: '1px solid var(--line)' } },
+    var bar = h('div', { class: 'row wrap param-bar', style: { padding: '10px 12px', borderBottom: '1px solid var(--line)' } },
       h('button', { class: 'btn primary sm', onclick: refresh }, GCS.icon('refresh'), 'Load from vehicle'), q,
       h('label', { class: 'check' }, modOnly, 'Changed from default'),
       h('button', { class: 'btn sm', onclick: saveFile }, GCS.icon('save'), 'Save file'),
@@ -24,7 +24,7 @@
     tableEl = h('div', { class: 'param-table' });
     host.appendChild(bar);
     host.appendChild(h('div', { class: 'param-layout' }, groupsEl, tableEl));
-    offs.push(P.on('progress', function (n, t) { stateEl.textContent = 'Loading ' + n + ' / ' + (t || '?'); }));
+    offs.push(P.on('progress', function (n, t) { if (P.state === 'loading') stateEl.textContent = 'Loading ' + n + ' / ' + (t || '?'); }));
     offs.push(P.on('state', function () { renderAll(); }));
     offs.push(P.on('metadata', function () { renderAll(); }));
     offs.push(P.on('changed', function () { renderTable(); }));
