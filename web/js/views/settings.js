@@ -7,33 +7,71 @@
   var pane, timers = [];
 
   var PROFILES = {
+    auto: { label: 'Automatic (radio: Normal, Wi-Fi: High)', rates: null },
     vehicle: { label: 'Vehicle default', rates: null },
-    low: { label: 'Low bandwidth (radio)', rates: { ATTITUDE: 4, GLOBAL_POSITION_INT: 2, VFR_HUD: 2, SYS_STATUS: 1, GPS_RAW_INT: 1, BATTERY_STATUS: 0.5,
-                                                      EXTENDED_SYS_STATE: 0.5, MISSION_CURRENT: 1, RC_CHANNELS: 0.5, HIGHRES_IMU: -1, SERVO_OUTPUT_RAW: -1, ESTIMATOR_STATUS: -1 } },
+    low: { label: 'Low bandwidth', rates: { ATTITUDE: 4, GLOBAL_POSITION_INT: 2, VFR_HUD: 2, SYS_STATUS: 1, GPS_RAW_INT: 1, BATTERY_STATUS: 0.5,
+                                            EXTENDED_SYS_STATE: 0.5, MISSION_CURRENT: 1, RC_CHANNELS: 1, HIGHRES_IMU: -1, SERVO_OUTPUT_RAW: -1, ESTIMATOR_STATUS: -1 } },
     normal: { label: 'Normal', rates: { ATTITUDE: 10, GLOBAL_POSITION_INT: 5, VFR_HUD: 4, SYS_STATUS: 2, GPS_RAW_INT: 2, BATTERY_STATUS: 1,
-                                        EXTENDED_SYS_STATE: 1, MISSION_CURRENT: 2, RC_CHANNELS: 2, SERVO_OUTPUT_RAW: 2, ESTIMATOR_STATUS: 1 } },
-    high: { label: 'High rate (Wi-Fi)', rates: { ATTITUDE: 30, GLOBAL_POSITION_INT: 10, VFR_HUD: 10, SYS_STATUS: 2, GPS_RAW_INT: 5, BATTERY_STATUS: 2,
-                                                 EXTENDED_SYS_STATE: 2, MISSION_CURRENT: 2, RC_CHANNELS: 5, SERVO_OUTPUT_RAW: 5, ESTIMATOR_STATUS: 2, VIBRATION: 2 } }
+                                        EXTENDED_SYS_STATE: 1, MISSION_CURRENT: 2, RC_CHANNELS: 5, SERVO_OUTPUT_RAW: 2, ESTIMATOR_STATUS: 1 } },
+    high: { label: 'High rate', rates: { ATTITUDE: 30, GLOBAL_POSITION_INT: 10, VFR_HUD: 10, SYS_STATUS: 2, GPS_RAW_INT: 5, BATTERY_STATUS: 2,
+                                         EXTENDED_SYS_STATE: 2, MISSION_CURRENT: 2, RC_CHANNELS: 10, SERVO_OUTPUT_RAW: 5, ESTIMATOR_STATUS: 2, VIBRATION: 2 } }
   };
   GCS.streamProfiles = PROFILES;
+
+  /* the profile a link uses: chosen in Settings, else by link type (the H12
+     radio carries ~10 KB/s at ~28 ms, so "Normal" costs it nothing) */
+  GCS.profileFor = function (link) {
+    var p = (GCS.settings.get('streamProfiles') || {})[link.url] || 'auto';
+    return p === 'auto' ? (link.kind === 'radio' ? 'normal' : 'high') : p;
+  };
+
+  function sendRate(link, name, hz) {             // hz: >0 rate, 0 = autopilot default, <0 = off
+    var v = GCS.vehicle, def = MAV.BYNAME[name];
+    if (!link || !def || !v.connected()) return;
+    link.send('COMMAND_LONG', { target_system: v.sysid, target_component: v.compid, command: MAV.C.MAV_CMD_SET_MESSAGE_INTERVAL,
+                                confirmation: 0, param1: def.id, param2: hz < 0 ? -1 : hz === 0 ? 0 : Math.round(1e6 / hz),
+                                param3: 0, param4: 0, param5: 0, param6: 0, param7: 0 });
+  }
 
   /* Message intervals are per MAVLink instance on PX4, so a profile requested
      over the radio link changes only that link's streams. */
   GCS.applyProfile = function (link, name) {
-    var p = PROFILES[name];
+    var p = PROFILES[name === 'auto' ? GCS.profileFor(link) : name];
     if (!p || !p.rates || !GCS.vehicle.connected()) return;
-    var v = GCS.vehicle;
-    Object.keys(p.rates).forEach(function (m) {
-      var def = MAV.BYNAME[m];
-      if (!def) return;
-      var hz = p.rates[m];
-      link.send('COMMAND_LONG', { target_system: v.sysid, target_component: v.compid, command: MAV.C.MAV_CMD_SET_MESSAGE_INTERVAL,
-                                  confirmation: 0, param1: def.id, param2: hz < 0 ? -1 : Math.round(1e6 / hz), param3: 0, param4: 0, param5: 0, param6: 0, param7: 0 });
+    Object.keys(p.rates).forEach(function (m) { sendRate(link, m, p.rates[m]); });
+    Object.keys(boosts).forEach(function (m) { if (link === GCS.links.primary) sendRate(link, m, boosts[m]); });
+  };
+
+  /* Each link gets its profile as soon as it is healthy with a vehicle, and
+     again after it drops (the autopilot may have rebooted) or the vehicle
+     reconnects. No manual step needed. */
+  var applied = {};
+  GCS.bus.on('vehicle-ready', function () { applied = {}; });
+  setInterval(function () {
+    if (!GCS.links || !GCS.vehicle || !GCS.vehicle.connected()) return;
+    GCS.links.links.forEach(function (l) {
+      if (!l.healthy()) { delete applied[l.url]; return; }
+      if (applied[l.url]) return;
+      applied[l.url] = true;
+      GCS.applyProfile(l, GCS.profileFor(l));
     });
+  }, 1500);
+
+  /* Live rate boost while a page shows fast-changing data (RC sticks, motor
+     outputs). Returns a function that restores the profile rate. */
+  var boosts = {};
+  GCS.liveRate = function (name, hz) {
+    boosts[name] = hz;
+    sendRate(GCS.links.primary, name, hz);
+    return function () {
+      delete boosts[name];
+      var l = GCS.links.primary, p = l && PROFILES[GCS.profileFor(l)];
+      var r = p && p.rates && p.rates[name] !== undefined ? p.rates[name] : 0;
+      sendRate(l, name, r);
+    };
   };
   GCS.bus.on('vehicle-ready', function () {
-    var pr = GCS.settings.get('streamProfiles') || {};
-    GCS.links.links.forEach(function (l) { if (pr[l.url]) GCS.applyProfile(l, pr[l.url]); });
+    GCS.links.on('primary', function (l) { Object.keys(boosts).forEach(function (m) { sendRate(l, m, boosts[m]); }); });
   });
 
   V.mount = function (host) {
@@ -105,8 +143,8 @@
       GCS.links.links.forEach(function (l) {
         var prof = h('select', { class: 'input', onchange: function () {
           var pr = S.get('streamProfiles') || {}; pr[l.url] = this.value; S.set('streamProfiles', pr); GCS.applyProfile(l, this.value);
-          if (this.value !== 'vehicle') GCS.toast('Stream rates requested on ' + l.name, PROFILES[this.value].label, 'ok');
-        } }, Object.keys(PROFILES).map(function (k) { return h('option', { value: k, selected: ((S.get('streamProfiles') || {})[l.url] || 'vehicle') === k }, PROFILES[k].label); }));
+          if (this.value !== 'vehicle') GCS.toast('Stream rates requested on ' + l.name, PROFILES[GCS.profileFor(l)].label, 'ok');
+        } }, Object.keys(PROFILES).map(function (k) { return h('option', { value: k, selected: ((S.get('streamProfiles') || {})[l.url] || 'auto') === k }, PROFILES[k].label); }));
         t.appendChild(h('tr', l === GCS.links.primary ? { class: 'sel' } : null,
           h('td', null, h('input', { type: 'checkbox', checked: l.enabled, onchange: function () { GCS.links.configure(l, { enabled: this.checked }); } })),
           h('td', null, h('input', { class: 'input', value: l.name, style: { width: '140px' }, onchange: function () { GCS.links.configure(l, { label: this.value }); } }),

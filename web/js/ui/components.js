@@ -191,7 +191,10 @@
     var fill = h('div', { class: 'meter-fill' });
     var val = h('span', { class: 'meter-val' }, '--');
     var el = h('div', { class: 'meter' }, h('span', { class: 'meter-label' }, label), h('div', { class: 'meter-track' }, fill), val);
+    var last;
     el.set = function (v, text) {
+      if (v === last) return;                       // unchanged: no layout work
+      last = v;
       if (v === undefined || v === null) { val.textContent = '--'; fill.style.width = '0'; return; }
       var f = Math.max(0, Math.min(1, (v - min) / (max - min)));
       if (center !== undefined) {

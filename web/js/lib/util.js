@@ -113,6 +113,8 @@ GCS.spd = function (v) {
   if (u === 'kn') return (v * 1.94384).toFixed(1) + ' kn';
   return v.toFixed(1) + ' m/s';
 };
+/* set text only when it changed (no DOM write = no style/layout work) */
+GCS.setText = function (el, t) { t = String(t); if (el._t !== t) { el._t = t; el.textContent = t; } };
 GCS.download = function (name, data, mime) {
   var blob = data instanceof Blob ? data : new Blob([data], { type: mime || 'application/octet-stream' });
   // Inside the DualLink Android app (WebView) browser downloads do not work:

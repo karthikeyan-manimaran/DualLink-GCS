@@ -4,7 +4,7 @@
 'use strict';
 (function () {
   var M = GCS.map = { follow: true };
-  var map, veh, vehRot, trail, home, layers = {}, base = null, centred = false;
+  var map, veh, vehRot, trail, home, layers = {}, base = null, centred = false, trailN = -1, trailLast = null, lastLL = null, lastHdg = null;
   var VEH = '<svg viewBox="0 0 44 44"><g><path d="M22 4 L34 38 L22 31 L10 38 Z" fill="#ffd33d" stroke="#000" stroke-width="1.6"/></g></svg>';
 
   M.init = function () {
@@ -113,16 +113,22 @@
       veh = L.marker(ll, { icon: L.divIcon({ className: 'mk-veh', html: VEH, iconSize: [44, 44], iconAnchor: [22, 22] }),
                            interactive: false, zIndexOffset: 2000 }).addTo(map);
       vehRot = veh.getElement().querySelector('g');
-    } else veh.setLatLng(ll);
-    veh.setOpacity(s.pos_src === 'gps' ? 0.6 : 1);        // dimmed: raw GPS, no estimator position
+    } else if (!lastLL || lastLL[0] !== ll[0] || lastLL[1] !== ll[1]) veh.setLatLng(ll);
+    lastLL = ll;
+    var op = s.pos_src === 'gps' ? 0.6 : 1;                // dimmed: raw GPS, no estimator position
+    if (veh._op !== op) { veh._op = op; veh.setOpacity(op); }
     var hdg = s.yaw !== undefined ? s.yaw : s.heading;
-    if (vehRot && hdg !== undefined) vehRot.setAttribute('transform', 'rotate(' + hdg.toFixed(1) + ' 22 22)');
-    trail.setLatLngs(GCS.vehicle.trail);
-    if (s.home) {
+    if (vehRot && hdg !== undefined && Math.abs(hdg - (lastHdg === null ? 1e9 : lastHdg)) >= 0.5) {
+      lastHdg = hdg; vehRot.setAttribute('transform', 'rotate(' + hdg.toFixed(1) + ' 22 22)');
+    }
+    var tr = GCS.vehicle.trail, tl = tr.length ? tr[tr.length - 1] : null;
+    if (tr.length !== trailN || tl !== trailLast) { trailN = tr.length; trailLast = tl; trail.setLatLngs(tr); }
+    if (s.home && (!home || home._lat !== s.home.lat || home._lon !== s.home.lon)) {
       var hl = [s.home.lat, s.home.lon];
       if (!home) home = L.marker(hl, { icon: L.divIcon({ className: '', html: '<div class="mk-home">H</div>', iconSize: [28, 28], iconAnchor: [14, 14] }),
                                        interactive: false, zIndexOffset: 500 }).addTo(map);
       else home.setLatLng(hl);
+      home._lat = s.home.lat; home._lon = s.home.lon;
     }
     if (!centred) { map.setView(ll, 18); centred = true; }
     else if (M.follow && GCS.views.current === 'fly') {

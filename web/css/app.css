@@ -22,6 +22,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); c
   font: 14px/1.4 Roboto, "Segoe UI", "Helvetica Neue", Arial, sans-serif; }
 .theme-sunlight { font-weight: 500; }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* react to taps immediately (no double-tap-zoom wait) */
+button, a, select, input, label, .btn, .tb-chip, #nav a, .item-h, tr.click { touch-action: manipulation; }
 a { color: var(--accent); }
 .hidden { display: none !important; }
 .dim { color: var(--dim); } .faint { color: var(--faint); }

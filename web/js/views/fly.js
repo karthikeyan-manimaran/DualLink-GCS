@@ -219,7 +219,7 @@
     }
     keys.forEach(function (k, i) {
       var d = VALUES[k];
-      grid.children[i].lastChild.textContent = d && GCS.vehicle.connected() ? d[1](s) : '--';
+      GCS.setText(grid.children[i].lastChild, d && GCS.vehicle.connected() ? d[1](s) : '--');
     });
   }
   function chooseValues() {
@@ -255,6 +255,9 @@
     if (!items || !items.length || s.mission_seq === undefined) { progEl.classList.add('hidden'); return; }
     progEl.classList.remove('hidden');
     var pct = Math.min(100, 100 * s.mission_seq / Math.max(1, items.length - 1));
+    var key = s.mission_seq + '/' + items.length + '/' + GCS.dist(s.wp_dist);
+    if (progEl._key === key) return;                 // unchanged: keep the DOM
+    progEl._key = key;
     GCS.clear(progEl);
     progEl.appendChild(h('div', { class: 'row' }, h('b', null, 'Mission'), h('span', { class: 'dim' }, 'item ' + s.mission_seq + ' / ' + (items.length - 1)),
       h('span', { class: 'spacer' }), h('span', null, GCS.dist(s.wp_dist))));

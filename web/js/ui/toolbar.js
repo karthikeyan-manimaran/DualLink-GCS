@@ -77,19 +77,19 @@
 
   T.update = function () {
     var v = GCS.vehicle, s = v.s, con = v.connected();
-    els.mode.v.textContent = con ? (s.mode || '--') : 'Disconnected';
+    GCS.setText(els.mode.v, con ? (s.mode || '--') : 'Disconnected');
     state(els.mode, con ? null : 'bad');
-    els.armed.v.textContent = !con ? '--' : (s.armed ? 'ARMED' : 'Disarmed');
+    GCS.setText(els.armed.v, !con ? '--' : (s.armed ? 'ARMED' : 'Disarmed'));
     els.armed.classList.toggle('armed', !!(con && s.armed));
     var fix = s.gps_fix;
-    els.gps.v.textContent = fix === undefined ? '--' : (s.gps_fix_name + ' ' + GCS.fmt(s.satellites));
+    GCS.setText(els.gps.v, fix === undefined ? '--' : (s.gps_fix_name + ' ' + GCS.fmt(s.satellites)));
     state(els.gps, fix === undefined ? null : (fix >= 3 ? 'ok' : (fix >= 2 ? 'warn' : 'bad')));
     var pct = s.battery_pct;
-    els.batt.v.textContent = s.battery_v === undefined ? '--' : (GCS.fmt(pct, 0, '%') + ' ' + GCS.fmt(s.battery_v, 1, 'V'));
+    GCS.setText(els.batt.v, s.battery_v === undefined ? '--' : (GCS.fmt(pct, 0, '%') + ' ' + GCS.fmt(s.battery_v, 1, 'V')));
     state(els.batt, pct === undefined || pct === null ? null : (pct > 35 ? 'ok' : (pct > 20 ? 'warn' : 'bad')));
-    els.rc.v.textContent = s.rc_count === undefined ? '--' : (s.rc_count ? (s.rc_rssi !== null && s.rc_rssi !== undefined ? Math.round(s.rc_rssi / 2.54) + '%' : s.rc_count + ' ch') : 'none');
+    GCS.setText(els.rc.v, s.rc_count === undefined ? '--' : (s.rc_count ? (s.rc_rssi !== null && s.rc_rssi !== undefined ? Math.round(s.rc_rssi / 2.54) + '%' : s.rc_count + ' ch') : 'none'));
     state(els.rc, s.rc_count === undefined ? null : (s.rc_count ? 'ok' : 'warn'));
-    els.time.v.textContent = GCS.dur(v.flightTime());
+    GCS.setText(els.time.v, GCS.dur(v.flightTime()));
   };
 
   T.modeMenu = function () {

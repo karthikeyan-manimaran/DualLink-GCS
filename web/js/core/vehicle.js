@@ -24,8 +24,27 @@
     var self = this;
     GCS.links.on('message', function (m) { self._on(m); });
     setInterval(function () { self._watch(); }, 500);
+    // 'update' fires on the next animation frame after new data (at most ~30 Hz),
+    // instead of on a fixed 100 ms tick that added up to 100 ms of display lag.
     this._dirty = false;
-    setInterval(function () { if (self._dirty) { self._dirty = false; self.emit('update', self.s); } }, 100);
+    this._lastEmit = 0;
+    this._queued = false;
+    var emit = function () {
+      self._queued = false;
+      if (!self._dirty) return;
+      self._dirty = false;
+      self._lastEmit = performance.now();
+      self.emit('update', self.s);
+    };
+    this._schedule = function () {
+      if (self._queued) return;
+      self._queued = true;
+      var wait = 33 - (performance.now() - self._lastEmit);
+      if (wait > 0) setTimeout(function () { requestAnimationFrame(emit); }, wait);
+      else requestAnimationFrame(emit);
+    };
+    // background tabs get no animation frames: keep a slow fallback
+    setInterval(function () { if (self._dirty && document.hidden) emit(); }, 500);
   }
   Vehicle.prototype = Object.create(GCS.Emitter.prototype);
 
@@ -165,6 +184,7 @@
       s.rangefinder = m.current_distance / 100;
     }
     this._dirty = true;
+    this._schedule();
     this.emit('msg', m);
   };
 
@@ -216,7 +236,8 @@
   Vehicle.prototype.setMessageInterval = function (msgName, hz) {
     var def = MAV.BYNAME[msgName];
     if (!def) return Promise.resolve({ ok: false });
-    return this.cmd.send(MAV.C.MAV_CMD_SET_MESSAGE_INTERVAL, [def.id, hz <= 0 ? -1 : Math.round(1e6 / hz)], { retries: 1 });
+    // hz > 0: rate; 0: back to the autopilot's default; < 0: stop the message
+    return this.cmd.send(MAV.C.MAV_CMD_SET_MESSAGE_INTERVAL, [def.id, hz < 0 ? -1 : hz === 0 ? 0 : Math.round(1e6 / hz)], { retries: 1 });
   };
 
   GCS.core.Vehicle = Vehicle;

@@ -27,7 +27,7 @@
     offs.forEach(function (f) { f(); }); offs = [];
     timers.forEach(clearInterval); timers = [];
     charts.forEach(function (c) { c.destroy(); }); charts = [];
-    restoreRates.forEach(function (m) { if (GCS.vehicle.connected()) GCS.vehicle.setMessageInterval(m, 0); }); restoreRates = [];
+    restoreRates.forEach(function (release) { release(); }); restoreRates = [];   // back to the link's profile rate
     if (S._calOff) { S._calOff(); S._calOff = null; }
   }
   function show(id) {
@@ -45,6 +45,15 @@
     return c;
   }
   function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
+  /* run fn on the next animation frame after a given message arrives (coalesced) */
+  function onMsg(name, fn) {
+    var queued = false;
+    offs.push(GCS.vehicle.on('msg', function (m) {
+      if (m._name !== name || queued) return;
+      queued = true;
+      requestAnimationFrame(function () { queued = false; if (root) fn(); });
+    }));
+  }
   function needParams(cb) {
     var P = GCS.vehicle.params;
     if (P.state === 'complete' || P.state === 'partial') return cb();
@@ -205,14 +214,20 @@
     c.appendChild(info); c.appendChild(bars);
     pane.appendChild(h('div', { class: 'cards' }, c));
     var meters = [];
-    every(150, function () {
+    var nCh = h('span', null, '--'), rssi = h('span', null, '--');
+    info.appendChild(h('span', null, 'Channels')); info.appendChild(nCh);
+    info.appendChild(h('span', null, 'RSSI')); info.appendChild(rssi);
+    // drawn on the next frame after each RC_CHANNELS (20 Hz while this page is open)
+    var draw = function () {
       var s = GCS.vehicle.s, rc = s.rc || [];
-      GCS.clear(info);
-      info.appendChild(h('span', null, 'Channels')); info.appendChild(h('span', null, GCS.fmt(s.rc_count)));
-      info.appendChild(h('span', null, 'RSSI')); info.appendChild(h('span', null, s.rc_rssi === null || s.rc_rssi === undefined ? '--' : Math.round(s.rc_rssi / 2.54) + '%'));
+      nCh.textContent = GCS.fmt(s.rc_count);
+      rssi.textContent = s.rc_rssi === null || s.rc_rssi === undefined ? '--' : Math.round(s.rc_rssi / 2.54) + '%';
       while (meters.length < Math.max(8, rc.length)) { var m = GCS.meter('Ch ' + (meters.length + 1), 900, 2100, 1500); meters.push(m); bars.appendChild(m); }
       meters.forEach(function (m, i) { var v = rc[i]; m.set(v && v !== 65535 && v !== 0 ? v : null, v && v !== 65535 && v !== 0 ? String(v) : '--'); });
-    });
+    };
+    onMsg('RC_CHANNELS', draw);
+    draw();
+    restoreRates.push(GCS.liveRate('RC_CHANNELS', 20));
     var maps = GCS.vehicle.fw.name === 'PX4'
       ? [['RC_MAP_ROLL'], ['RC_MAP_PITCH'], ['RC_MAP_YAW'], ['RC_MAP_THROTTLE'], ['RC_MAP_FLTMODE'], ['RC_MAP_KILL_SW'], ['RC_MAP_RETURN_SW']]
       : [['RCMAP_ROLL'], ['RCMAP_PITCH'], ['RCMAP_YAW'], ['RCMAP_THROTTLE'], ['FLTMODE_CH']];
@@ -234,12 +249,15 @@
       });
       c.appendChild(h('p', { class: 'dim', style: { fontSize: '12px' } }, 'The active position is highlighted from the live RC input.'));
       pane.appendChild(h('div', { class: 'cards' }, c));
-      every(200, function () {
+      restoreRates.push(GCS.liveRate('RC_CHANNELS', 20));
+      var hl = function () {
         var P = GCS.vehicle.params, chan = P.get(fp.channel), rc = GCS.vehicle.s.rc || [];
         var pwm = chan ? rc[chan - 1] : null, slot = -1;
         if (pwm) slot = pwm < 1231 ? 0 : pwm < 1361 ? 1 : pwm < 1491 ? 2 : pwm < 1621 ? 3 : pwm < 1750 ? 4 : 5;
         rows.forEach(function (r, i) { r.style.background = i === slot ? 'var(--bg3)' : ''; r.style.boxShadow = i === slot ? 'inset 3px 0 0 var(--ok)' : ''; });
-      });
+      };
+      onMsg('RC_CHANNELS', hl);
+      hl();
     });
   }
 
@@ -333,7 +351,7 @@
         baro = mk('Barometer altitude (m)', ['alt']), vib = mk('Vibration (m/s²)', ['x', 'y', 'z'], { min: 0 });
     pane.appendChild(h('div', { class: 'cards', style: { gridTemplateColumns: 'repeat(auto-fill, minmax(420px, 1fr))' } },
       att.card, gyro.card, acc.card, mag.card, baro.card, vib.card));
-    ['HIGHRES_IMU', 'ATTITUDE', 'VIBRATION', 'ALTITUDE'].forEach(function (m) { v.setMessageInterval(m, m === 'VIBRATION' ? 5 : 20); restoreRates.push(m); });
+    ['HIGHRES_IMU', 'ATTITUDE', 'VIBRATION', 'ALTITUDE'].forEach(function (m) { restoreRates.push(GCS.liveRate(m, m === 'VIBRATION' ? 5 : 20)); });
     offs.push(v.on('msg', function (m) {
       if (m._name === 'ATTITUDE') { att.chart.push('roll', m.roll * 57.3); att.chart.push('pitch', m.pitch * 57.3); att.chart.push('yaw', m.yaw * 57.3);
         gyro.chart.push('x', m.rollspeed); gyro.chart.push('y', m.pitchspeed); gyro.chart.push('z', m.yawspeed); }
