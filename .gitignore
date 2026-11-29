@@ -2,3 +2,4 @@ android-app/build/
 *.pyc
 __pycache__/
 .pytest_cache/
+android-app/*.idsig
