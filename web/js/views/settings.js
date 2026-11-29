@@ -93,15 +93,17 @@
   function links() {
     var S = GCS.settings;
     var bridges = h('div'), list = h('div');
-    var addInp = h('input', { class: 'input', placeholder: 'host:port  e.g. 192.168.50.1:8765', style: { width: '280px' } });
+    var addInp = h('input', { class: 'input', placeholder: 'host:port  (only if not found automatically)', style: { width: '280px' } });
     var keyInp = h('input', { class: 'input', placeholder: 'key (optional)', style: { width: '160px' } });
     var fo = h('input', { type: 'checkbox', checked: S.get('autoFailover'), onchange: function () { S.set('autoFailover', this.checked); } });
+    var ad = h('input', { type: 'checkbox', checked: S.get('autoDiscover') !== false, onchange: function () { S.set('autoDiscover', this.checked); GCS.links.discover().then(render); } });
     var pref = h('select', { class: 'input', onchange: function () { S.set('preferredLink', this.value); } });
     pane.appendChild(h('div', { class: 'cards' },
       h('div', { class: 'card' }, h('h3', null, GCS.icon('link'), 'Bridges'),
         h('p', { class: 'dim', style: { fontSize: '13px' } }, 'A bridge is the small relay where a MAVLink link ends: on the drone’s companion computer (Wi-Fi), on the H12 itself (radio) or on a laptop. ' +
           (GCS.servedByBridge ? 'This page is served by ' + location.host + ', which is always used.' : 'This page is not served by a bridge; add one below.')),
         bridges,
+        h('label', { class: 'check', style: { marginTop: '6px' } }, ad, 'Find bridges on the network automatically (drone companion, handset radio)'),
         h('div', { class: 'row wrap', style: { marginTop: '8px' } }, addInp, keyInp, h('button', { class: 'btn primary sm', onclick: function () {
           var host = addInp.value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
           if (!/^[\w.-]+:\d+$/.test(host)) return GCS.toast('Use host:port', '', 'bad');
@@ -125,8 +127,9 @@
       GCS.links.bridgeHosts().forEach(function (host) {
         var b = GCS.links.bridges[host] || {};
         bridges.appendChild(h('div', { class: 'row', style: { margin: '4px 0' } },
-          h('span', { class: 'pill ' + (b.ok ? 'ok' : 'bad') }, b.ok ? 'online' : 'offline'), h('b', { class: 'mono' }, host),
-          h('span', { class: 'dim' }, b.ok ? (b.info.bridge + ' • ' + b.info.links.length + ' link(s)') : (b.error || 'not contacted')),
+          h('span', { class: 'pill ' + (b.ok ? 'ok' : b.dup ? '' : 'bad') }, b.ok ? 'online' : b.dup ? 'duplicate' : 'offline'), h('b', { class: 'mono' }, host),
+          h('span', { class: 'dim' }, (b.ok ? (b.info.bridge + ' • ' + b.info.links.length + ' link(s)') : (b.error || 'not contacted'))
+            + ((GCS.links.discovered || []).indexOf(host) >= 0 ? ' • found automatically' : '')),
           h('span', { class: 'spacer' }),
           (S.get('bridges').indexOf(host) >= 0) ? h('button', { class: 'btn sm icon ghost', onclick: function () {
             S.set('bridges', S.get('bridges').filter(function (x) { return x !== host; }));

@@ -34,34 +34,59 @@
   }
   LinkManager.prototype = Object.create(GCS.Emitter.prototype);
 
+  /* bridges to use: the one serving this page, the configured ones, and the
+   * ones found automatically (bridges announce each other on the LAN, see
+   * Discovery in duallink_bridge.py) */
   LinkManager.prototype.bridgeHosts = function () {
     var hosts = [];
     if (GCS.servedByBridge) hosts.push(location.host);
     (GCS.settings.get('bridges') || []).forEach(function (h) { if (hosts.indexOf(h) < 0) hosts.push(h); });
+    if (GCS.settings.get('autoDiscover') !== false) {
+      (this.discovered || []).forEach(function (h) { if (hosts.indexOf(h) < 0) hosts.push(h); });
+    }
     return hosts;
   };
 
-  LinkManager.prototype.discover = function () {
-    var self = this;
+  LinkManager.prototype.discover = function (depth) {
+    var self = this, hosts = this.bridgeHosts();
     var keys = GCS.settings.get('bridgeKeys') || {};
-    return Promise.all(this.bridgeHosts().map(function (host) {
+    this.discovered = this.discovered || [];
+    return Promise.all(hosts.map(function (host) {
       var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var t = ctl ? setTimeout(function () { ctl.abort(); }, 4000) : null;
       return fetch('http://' + host + '/api/bridge', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
         .then(function (r) { return r.json(); })
-        .then(function (info) {
-          if (t) clearTimeout(t);
-          self.bridges[host] = { ok: true, info: info, t: Date.now() };
-          info.links.forEach(function (l) {
-            var url = 'ws://' + host + l.path + (keys[host] ? '?key=' + encodeURIComponent(keys[host]) : '');
-            if (!self.find(url)) self.add({ url: url, name: l.name, bridge: host, auto: true });
-          });
-        })
-        .catch(function (e) {
-          if (t) clearTimeout(t);
-          self.bridges[host] = { ok: false, error: String(e && e.message || e), t: Date.now() };
+        .then(function (info) { if (t) clearTimeout(t); return { host: host, info: info }; })
+        .catch(function (e) { if (t) clearTimeout(t); return { host: host, error: String(e && e.message || e) }; });
+    })).then(function (res) {
+      // in list order, so the page's own bridge wins when one bridge answers under two addresses
+      var ids = {}, fresh = false;
+      res.forEach(function (r) {
+        if (r.error) { self.bridges[r.host] = { ok: false, error: r.error, t: Date.now(), auto: self.discovered.indexOf(r.host) >= 0 }; return; }
+        var id = r.info.id;
+        if (id && ids[id] && ids[id] !== r.host) {
+          self.bridges[r.host] = { ok: false, error: 'same bridge as ' + ids[id], dup: true, t: Date.now() };
+          return;
+        }
+        if (id) ids[id] = r.host;
+        self.bridges[r.host] = { ok: true, info: r.info, t: Date.now(), auto: self.discovered.indexOf(r.host) >= 0 };
+        r.info.links.forEach(function (l) {
+          var url = 'ws://' + r.host + l.path + (keys[r.host] ? '?key=' + encodeURIComponent(keys[r.host]) : '');
+          if (!self.find(url)) self.add({ url: url, name: l.name, bridge: r.host, auto: true });
         });
-    })).then(function () { self.emit('links'); GCS.bus.emit('bridges', self.bridges); });
+      });
+      // bridges announced by the ones we reach
+      if (GCS.settings.get('autoDiscover') !== false) {
+        res.forEach(function (r) {
+          (r.info && r.info.peers || []).forEach(function (p) {
+            if (ids[p.id] || hosts.indexOf(p.host) >= 0 || self.discovered.indexOf(p.host) >= 0) return;
+            self.discovered.push(p.host); fresh = true;
+          });
+        });
+      }
+      self.emit('links'); GCS.bus.emit('bridges', self.bridges);
+      if (fresh && (depth || 0) < 3) return self.discover((depth || 0) + 1);
+    });
   };
 
   LinkManager.prototype.find = function (url) {

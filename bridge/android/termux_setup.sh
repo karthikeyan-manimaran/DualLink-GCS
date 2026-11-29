@@ -16,17 +16,21 @@ chmod +x ~/.termux/boot/boot_radio_bridge.sh ~/DualLink-GCS/bridge/android/*.sh
 echo
 echo "Finding the telemetry serial port (close the Skydroid ground-station app first: only one app can open it)..."
 python ~/DualLink-GCS/bridge/duallink_bridge.py --probe || true
+MODEL="$(getprop ro.product.model 2>/dev/null)"
+PRESET="$(awk -v m="$MODEL" 'tolower($1) == tolower(m) && $1 !~ /^#/ { print $2" @ "$3; exit }' ~/DualLink-GCS/bridge/android/handsets.conf 2>/dev/null)"
+echo
+if [ -n "$PRESET" ]; then echo "Handset '$MODEL': known, radio module $PRESET (bridge/android/handsets.conf)."
+else echo "Handset '$MODEL': not in handsets.conf; the bridge will scan all ports and bauds (drone on). To add it: bridge/android/radio_loopback_test.py"; fi
 cat <<'EOF'
 
 Next:
-  * Put the device found above into ~/DualLink-GCS/bridge/android/radio.conf (DEVICE=... BAUD=...).
-    Skydroid H12: DEVICE=/dev/ttyHS0 BAUD=4000000 (already the default).
-    If nothing was found: see docs/dual_link.md ("H12 serial port not accessible").
-  * Start now:   bash ~/DualLink-GCS/bridge/android/boot_radio_bridge.sh
-  * It also starts automatically at boot (Termux:Boot).
   * Allow the DualLink app to start the bridge:
                  echo "allow-external-apps = true" >> ~/.termux/termux.properties
-  * Open the DualLink GCS app (android-app/DualLink-GCS.apk), or in Chrome:
-                 http://127.0.0.1:8765/?bridge=<companion-ip>:8765
-                 (the second bridge is the drone's Wi-Fi bridge on the companion computer)
+  * Open the DualLink GCS app (android-app/DualLink-GCS.apk), or start the bridge
+    yourself and open Chrome:
+                 bash ~/DualLink-GCS/bridge/android/boot_radio_bridge.sh &
+                 http://127.0.0.1:8765/
+    The drone's Wi-Fi bridge is found automatically on the network.
+  * Settings: bridge/android/radio.conf (DEVICE=auto, or a fixed DEVICE/BAUD).
+  * It starts automatically at boot (Termux:Boot; open the Termux:Boot app once).
 EOF

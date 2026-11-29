@@ -19,16 +19,15 @@ regardless of either link.
 
 | Parameter | Value |
 |---|---|
-| `MAV_0_CONFIG` | TELEM 1 (101): air unit |
+| `MAV_0_CONFIG` | the port the air unit is wired to, e.g. TELEM 2 (102) |
 | `MAV_0_MODE` | Normal |
-| `SER_TEL1_BAUD` | the air unit's telemetry baud (Skydroid default is usually 57600; check yours) |
-| `MAV_1_CONFIG` | TELEM 2 (102): companion |
-| `MAV_1_MODE` | Onboard |
-| `SER_TEL2_BAUD` | 921600 |
+| `SER_TELx_BAUD` (that port) | the air unit's telemetry UART baud. **Skydroid H12 air unit: 2000000.** Others: find it with `tools/find_air_baud.py` |
+| `MAV_0_RATE` | 4000 (bytes/s; enough for every stream at full rate) |
+| `MAV_1_CONFIG` | the companion's UART port with `MAV_1_MODE` = Onboard and its baud at 921600, **or 0** when the companion uses USB |
 | `NAV_DLL_ACT` | your choice. PX4 triggers it only when **no** GCS heartbeat arrives on any instance; DualLink sends heartbeats on every link. |
 
-ArduPilot: `SERIAL1_PROTOCOL=2` at the air unit's baud, `SERIAL2_PROTOCOL=2` at
-921 for the companion.
+ArduPilot: `SERIALn_PROTOCOL=2` and `SERIALn_BAUD` (the air unit's baud) for the
+air unit's port; `SERIALm_PROTOCOL=2` at 921 for a companion UART.
 
 ## Companion computer (Wi-Fi bridge)
 
@@ -50,33 +49,44 @@ python3 bridge/duallink_bridge.py --name drone-wifi --link wifi=serial:/dev/ttyA
   `udpin:0.0.0.0:14560`. The bridge then acts as a small MAVLink router.
 * Autostart: `bridge/systemd/duallink-bridge.service`.
 
-## Skydroid H12 (RF bridge)
+## Handset radio bridge (Skydroid H12 and other Android handsets)
 
-The H12 handset receives the air unit's telemetry over its radio and exposes it
-to Android as an **internal serial port**. On the Skydroid H12 (Android 8.1) it
-is **`/dev/ttyHS0` at 4000000 baud** (verified with a TX-RX loopback on the air
-unit: 7-20 ms round trip); `/dev/ttyHS1` is not the telemetry channel. The air
-unit's telemetry UART baud is separate and must match the Pixhawk's
-`SER_TELx_BAUD`. Other handsets differ, hence `--probe`. Chrome cannot open serial ports, so a small bridge in Termux relays
-it to the browser:
+The handset receives the air unit's telemetry over its radio and exposes it to
+Android as an **internal serial port**. Browsers cannot open serial ports, so a
+small bridge in Termux relays it.
 
-1. Install **Termux** and **Termux:Boot** from F-Droid. Both support Android 7+.
-2. Copy this folder to the H12, then in Termux:
+* **Which port?** `bridge/android/radio.conf` has `DEVICE=auto`: the preset for
+  the handset model from `bridge/android/handsets.conf` is used (Skydroid H12:
+  **`/dev/ttyHS0` at 4000000 baud**, verified with a TX-RX loopback on the air
+  unit, 7-20 ms round trip; `/dev/ttyHS1` is not the telemetry channel). For a
+  model that is not listed, the bridge scans every serial port at every baud
+  until it sees MAVLink (the drone must be on) and remembers the result.
+* **New handset:** `bridge/android/radio_loopback_test.py` finds the port with
+  a TX-RX jumper on the air unit and prints the `handsets.conf` line.
+* The air unit's own UART baud (air unit ↔ autopilot) is a separate setting on
+  the autopilot side; find it with `tools/find_air_baud.py`.
+
+Set-up:
+1. Install **Termux** and **Termux:Boot** from F-Droid (Android 7+); open
+   Termux:Boot once.
+2. In Termux:
    ```bash
-   termux-setup-storage
-   cp -r ~/storage/downloads/DualLink-GCS ~/
+   pkg update -y && pkg install -y python git
+   git clone https://github.com/karthikeyan-manimaran/DualLink-GCS ~/DualLink-GCS
    bash ~/DualLink-GCS/bridge/android/termux_setup.sh
+   echo "allow-external-apps = true" >> ~/.termux/termux.properties
    ```
-   The setup runs `--probe` and lists the ports where it found MAVLink. **Close
-   the Skydroid ground-station app first**: only one app can hold the port.
-3. Put the device into `bridge/android/radio.conf` (or leave `DEVICE=auto`) and start:
-   `bash ~/DualLink-GCS/bridge/android/boot_radio_bridge.sh`. It also starts at
-   boot through Termux:Boot.
-4. In Chrome open `http://127.0.0.1:8765/?bridge=<companion-ip>:8765` and
-   bookmark it, or add it to the home screen. The page is served locally by
-   the H12 bridge, so **it works even when the Wi-Fi is down**.
+   The setup installs the Python packages, registers the bridge with
+   Termux:Boot and scans the ports. **Close the vendor's ground-station app
+   first**: only one app can hold the port.
+3. Install the **DualLink GCS app** (`android-app/DualLink-GCS.apk`): it starts
+   the bridge and shows the GCS. Or start the bridge by hand
+   (`bash ~/DualLink-GCS/bridge/android/boot_radio_bridge.sh`) and open
+   `http://127.0.0.1:8765/` in Chrome. The page is served by the handset's own
+   bridge, so **it works even when the Wi-Fi is down**; the companion's
+   Wi-Fi bridge is found automatically on the network.
 
-### If the H12 serial port is not accessible
+### If the handset's serial port is not accessible
 `--probe` prints `no permission` when Android does not let user apps open the
 device. Options:
 * **Rooted / developer firmware:** `su -c chmod 666 /dev/ttyHSx` at boot.

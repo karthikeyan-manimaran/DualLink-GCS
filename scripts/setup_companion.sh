@@ -5,7 +5,8 @@
 #   2. the bridge as a systemd service that starts at boot and restarts itself
 #
 # Usage:  sudo bash scripts/setup_companion.sh [--link SPEC] [--key SECRET] [--name NAME]
-#   default --link: the Pixhawk on USB (/dev/serial/by-id/*PX4*), else TELEM2 on /dev/ttyTHS1
+#   default --link: an autopilot on USB (/dev/serial/by-id/...), else the board UART
+#   (Jetson /dev/ttyTHS1, Raspberry Pi /dev/serial0 at 921600), else serial:auto
 #   e.g.    sudo bash scripts/setup_companion.sh --link serial:/dev/ttyTHS1:921600
 set -euo pipefail
 
@@ -22,8 +23,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$LINK" ]; then
-  DEV="$(ls /dev/serial/by-id/*PX4* /dev/serial/by-id/*ArduPilot* /dev/serial/by-id/*Pixhawk* 2>/dev/null | head -n1 || true)"
-  if [ -n "$DEV" ]; then LINK="serial:$DEV:115200"; else LINK="serial:/dev/ttyTHS1:921600"; fi
+  # an autopilot on USB (stable /dev/serial/by-id name): PX4, ArduPilot, Cube, Holybro, mRo, Matek, ...
+  DEV="$(ls /dev/serial/by-id/ 2>/dev/null | grep -iE 'px4|ardupilot|pixhawk|cube|holybro|mro|fmu|matek|kakute|speedybee|autopilot' | head -n1 || true)"
+  if [ -n "$DEV" ]; then
+    LINK="serial:/dev/serial/by-id/$DEV:115200"
+  elif [ -e /dev/ttyTHS1 ]; then LINK="serial:/dev/ttyTHS1:921600"        # Jetson 40-pin UART
+  elif [ -e /dev/serial0 ]; then LINK="serial:/dev/serial0:921600"        # Raspberry Pi UART
+  else LINK="serial:auto"                                                # scan every port at every baud
+  fi
 fi
 echo "bridge link: wifi=$LINK"
 

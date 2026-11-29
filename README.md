@@ -6,9 +6,12 @@ once**: the companion computer's **Wi-Fi** and the RC system's **radio
 telemetry**. It switches between them automatically, by health and by
 latency.
 
-* Built for the **Skydroid H12** handset (Android 8.1), works on **any phone,
-  tablet or laptop**.
-* **PX4** (tested on hardware) and **ArduPilot**.
+* Works with **any MAVLink autopilot** (PX4 tested on hardware, ArduPilot),
+  **any Linux companion computer** (Jetson, Raspberry Pi, …), **Android RC
+  handsets with a built-in telemetry radio** (Skydroid H12 preset; other
+  handsets are detected automatically), and **any phone, tablet or laptop**.
+* **Nothing to configure by address:** bridges find each other on the network,
+  the GCS and the app find the bridges.
 * No internet needed in the field, no cloud, no build step for the web app.
 
 **Download the Android app:**
@@ -39,16 +42,18 @@ flowchart LR
 ## Contents
 1. [How it works](#how-it-works)
 2. [Features](#features)
-3. [Try it without hardware (PX4 SITL)](#try-it-without-hardware-px4-sitl)
-4. [Hardware setup (reference build)](#hardware-setup-reference-build)
-5. [The Android app (H12 and phones)](#the-android-app-h12-and-phones)
-6. [Using the GCS](#using-the-gcs)
-7. [Latency and responsiveness](#latency-and-responsiveness)
-8. [Maps and offline use](#maps-and-offline-use)
-9. [Troubleshooting](#troubleshooting)
-10. [Bridge reference](#bridge-reference)
-11. [Development and tests](#development-and-tests)
-12. [Verified](#verified)
+3. [Supported hardware](#supported-hardware)
+4. [Try it without hardware (PX4 SITL)](#try-it-without-hardware-px4-sitl)
+5. [Hardware setup (reference build)](#hardware-setup-reference-build)
+6. [Adding another handset, radio or autopilot](#adding-another-handset-radio-or-autopilot)
+7. [The Android app (handsets and phones)](#the-android-app-handsets-and-phones)
+8. [Using the GCS](#using-the-gcs)
+9. [Latency and responsiveness](#latency-and-responsiveness)
+10. [Maps and offline use](#maps-and-offline-use)
+11. [Troubleshooting](#troubleshooting)
+12. [Bridge reference](#bridge-reference)
+13. [Development and tests](#development-and-tests)
+14. [Verified](#verified)
 
 ---
 
@@ -68,6 +73,11 @@ flowchart LR
     internal radio-module serial port. The air unit on the drone is wired to a
     Pixhawk TELEM port, so MAVLink travels over the RC system's own 2.4 GHz
     link. Browsers cannot open serial ports; this small relay is the way in.
+* **Discovery:** every bridge answers a UDP broadcast ("DUALLINK?", port 8765)
+  and asks for others every few seconds. The GCS connects to every bridge it
+  hears of, the app finds the bridges by itself; a bridge reached under two
+  addresses is used once. No IP address has to be typed anywhere (manual
+  addresses still work, e.g. across routed networks).
 * **The GCS connects to every link at once:**
   * health per link: vehicle heartbeat, packet loss (sequence gaps), round trip
     (TIMESYNC through the autopilot on that link);
@@ -97,6 +107,21 @@ flowchart LR
 | **Settings** | Bridges and links (priority, kind, enable, stream profile), failover and "prefer the faster link", units, **sunlight high-contrast theme**, **compact / full layout**, map source and **offline area download**, GCS system id. |
 | **Handset layout** | Automatic below 900 × 500 CSS px (H12: 640 × 360): thin toolbar and icon rail, one column of essential actions (Arm, Takeoff, Land, RTL, Hold, More…, Kill), 6 telemetry values, hideable PFD, one-line warning ticker, fullscreen. |
 | **Android app** | Full screen, landscape, screen kept on, **Wi-Fi power saving off while open**, starts the H12 radio bridge itself, finds the drone's Wi-Fi bridge on phones, saves files to `Download/DualLink/`. |
+
+## Supported hardware
+
+| Category | Tested | Expected to work |
+|---|---|---|
+| Autopilot | Holybro Pixhawk 6X, **PX4 1.17** | any PX4 board; ArduPilot (plugin written to its documented behaviour) |
+| Companion computer | NVIDIA **Jetson Orin Nano** (Ubuntu) | any Linux with Python 3.8+: Raspberry Pi, other Jetsons, x86, a laptop |
+| Companion ↔ autopilot | USB (`/dev/serial/by-id/…`) | any TELEM UART, UDP (`udpin:`), TCP |
+| RC handset (radio path) | **Skydroid H12** (Android 8.1): radio module `/dev/ttyHS0` @ 4 Mbaud, air unit UART @ 2 Mbaud | other Android handsets whose radio module appears as a serial port (auto-detected, see below). Handsets that expose telemetry by UDP: `--link radio=udpin:0.0.0.0:PORT` |
+| Ground radio on a computer | – | any USB telemetry radio (SiK, RFD900, ELRS backpack…): `serial:/dev/ttyUSB0:57600` |
+| GCS screen | H12 app, Ubuntu Chrome | any Android 5+ phone/tablet (app), any browser (Chrome 66+, Firefox, Safari, Edge) |
+
+Known handsets are listed in [`bridge/android/handsets.conf`](bridge/android/handsets.conf)
+(model → serial port → baud). Please add yours (see
+[Adding another handset](#adding-another-handset-radio-or-autopilot)).
 
 ## Try it without hardware (PX4 SITL)
 
@@ -186,11 +211,14 @@ Sharing the Pixhawk with other onboard software (only one program can open a
 serial port): add `--forward wifi=udpout:127.0.0.1:14560` to the bridge and
 point the other program at `udpin:0.0.0.0:14560`.
 
-### 4. Skydroid H12 handset
+### 4. RC handset (Skydroid H12 or another Android handset)
 
-The H12's radio module is the serial port **`/dev/ttyHS0` at 4 000 000 baud**
-(found with a TX–RX loopback on the air unit: 7–20 ms round trip; `/dev/ttyHS1`
-is not the telemetry channel). Termux runs the radio bridge on it.
+The radio bridge runs on the handset in Termux and opens the radio module's
+serial port. With the default `DEVICE=auto` in `bridge/android/radio.conf` it
+uses the preset for the handset model from `bridge/android/handsets.conf`
+(Skydroid H12: **`/dev/ttyHS0` at 4 000 000 baud**). On a model that is not
+listed it scans every serial port at every baud until it sees MAVLink, then
+remembers the result.
 
 1. Install **Termux** and **Termux:Boot** from [F-Droid](https://f-droid.org)
    (the Play Store Termux is outdated). Open **Termux:Boot once** so it can start
@@ -204,8 +232,9 @@ is not the telemetry channel). Termux runs the radio bridge on it.
    ```
    `termux_setup.sh` installs `websockets` and `pyserial`, puts the radio
    bridge into Termux:Boot and scans the serial ports. The bridge settings are
-   in `bridge/android/radio.conf` (`DEVICE=/dev/ttyHS0`, `BAUD=4000000`).
-   `allow-external-apps` lets the DualLink app start the bridge.
+   in `bridge/android/radio.conf` (`DEVICE=auto` = preset or scan; or a fixed
+   `DEVICE=/dev/ttyXXX` with `BAUD=NNN`). `allow-external-apps` lets the
+   DualLink app start the bridge.
    *If `git`/`curl` fail with "cannot locate symbol SSL_…", the Termux packages
    are out of step: run `termux-change-repo` (pick any mirror) and
    `apt update && apt full-upgrade`.*
@@ -213,12 +242,52 @@ is not the telemetry channel). Termux runs the radio bridge on it.
 4. Optional, for remote maintenance from a laptop: `sshd` in Termux (port 8022);
    `~/.termux/boot/start-sshd` with the line `sshd` starts it at boot.
 
-After a reboot of everything: the Orin bridge and the H12 radio bridge start
-by themselves, the Pixhawk keeps its parameters — **open the DualLink app**.
+After a reboot of everything: the companion bridge and the handset radio
+bridge start by themselves, find each other, and the autopilot keeps its
+parameters — **open the DualLink app**.
 
 ---
 
-## The Android app (H12 and phones)
+## Adding another handset, radio or autopilot
+
+Two tools turn the trial and error into two commands.
+
+**1. Which serial port and baud does the handset's radio module use?**
+On the drone, unplug the air unit's telemetry cable from the autopilot and
+**jumper the air unit's telemetry TX to its RX** (keep it powered and linked).
+On the handset, in Termux:
+```bash
+pkill -f "[d]uallink_bridge.py"                       # free the port
+python ~/DualLink-GCS/bridge/android/radio_loopback_test.py
+```
+It writes test data to every serial port at every baud (9600 … 4 000 000).
+Where the data comes back unchanged with a radio-like delay, that is the radio
+module; it prints the line for `handsets.conf`. (A local echo, under 1 ms, is
+reported and ignored.) Remove the jumper and reconnect the air unit afterwards.
+
+**2. At which baud does the air unit talk to the autopilot? (PX4)**
+Wire the air unit to a TELEM port, enable MAVLink there (`MAV_0_CONFIG` = the
+port, e.g. 102 for TELEM2) and reboot. Start the radio bridge on the handset.
+Then, from any computer that reaches the autopilot by another link:
+```bash
+python3 tools/find_air_baud.py --fc ws://<companion-ip>:8765/link/wifi --radio ws://<handset-ip>:8765/link/radio
+#   --fc may also be a USB port (/dev/ttyACM0) or udpin:0.0.0.0:14550
+#   add --apply SER_TEL2_BAUD to save the result, then reboot the autopilot
+```
+It restarts the port at each baud for a few seconds (temporary, the vehicle
+must be disarmed), counts valid MAVLink arriving through the radio, and puts
+the port back. On the reference build it finds 2 000 000.
+
+**Other radios:** a ground radio with its own USB port works on any computer:
+`--link radio=serial:/dev/ttyUSB0:57600` (or `serial:auto`). A handset that
+forwards telemetry over UDP: `--link radio=udpin:0.0.0.0:<port>`.
+**ArduPilot:** set `SERIALn_PROTOCOL` = 2 and `SERIALn_BAUD` for the air
+unit's port (`find_air_baud.py` uses the PX4 shell, so on ArduPilot try the
+bauds by changing `SERIALn_BAUD` and rebooting).
+
+---
+
+## The Android app (handsets and phones)
 
 `android-app/DualLink-GCS.apk` — or download the latest from
 [Releases](https://github.com/karthikeyan-manimaran/DualLink-GCS/releases/latest/download/DualLink-GCS.apk).
@@ -235,11 +304,11 @@ Updates install over the old version (same signing key); settings are kept.
 
 ### What it does
 
-| | Skydroid H12 (Termux installed) | Phone / tablet |
+| | Handset with radio bridge (Termux installed) | Phone / tablet |
 |---|---|---|
 | Links | **radio + Wi-Fi** | **Wi-Fi** |
-| On start | starts the radio bridge in Termux if it is not running, waits for it | tries the Wi-Fi bridge addresses in order |
-| GCS loaded from | `127.0.0.1:8765` (the local radio bridge), with the Wi-Fi bridge added | the first reachable Wi-Fi bridge |
+| On start | starts the radio bridge in Termux if it is not running, waits for it | finds the drone's bridge(s) on the network (UDP broadcast) |
+| GCS loaded from | `127.0.0.1:8765` (the local radio bridge); the companion's bridge is found automatically | the first bridge found (or the saved addresses, then `10.42.0.1:8765`) |
 | At power-on | starts the radio bridge (with Termux:Boot as backup) | – |
 
 Always: full screen, landscape, screen stays on, **Wi-Fi power saving off while
@@ -247,11 +316,11 @@ the app is open** (Android's Wi-Fi power saving otherwise adds 100–600 ms per
 packet), files saved by the GCS go to `Download/DualLink/` (or the app's own
 folder if Android refuses).
 
-**Wi-Fi bridge address** (button on the start screen, also shown when no bridge
-is found): comma-separated `host:port` list, tried in order. Default:
-`192.168.0.112:8765, 10.42.0.1:8765` — the Orin on the home router, and the
-Orin as its own hotspot. Change it to your companion's IP. Inside the GCS,
-Settings → Links manages bridges too.
+**Wi-Fi bridge address** (button on the start screen): normally empty — bridges
+are found automatically. Enter `host:port` (comma separated) only where
+broadcasts do not reach, e.g. across routed networks. `10.42.0.1:8765` (a
+companion running its own hotspot) is always tried. Inside the GCS, Settings →
+Links lists the bridges found and lets you add or switch off discovery.
 
 **A phone needs to be on the same Wi-Fi network as the companion computer**
 (the router the Orin is on, or the Orin's hotspot).
@@ -270,9 +339,10 @@ The first build creates a signing key in `~/.android/duallink.keystore`. Keep
 it: Android installs updates only when they are signed with the same key.
 
 ### Without the app
-Any browser works too:
-* H12 Chrome: `http://127.0.0.1:8765/?bridge=<orin-ip>:8765` (radio + Wi-Fi)
-* laptop / phone: `http://<orin-ip>:8765/` (Wi-Fi), `http://<h12-ip>:8765/` (the H12's radio link)
+Any browser works too; the other bridges are found automatically:
+* handset Chrome: `http://127.0.0.1:8765/` (radio + Wi-Fi)
+* laptop / phone: `http://<companion-ip>:8765/` (or the handset's address).
+  The bridge prints its addresses when it starts.
 
 ---
 
@@ -342,7 +412,8 @@ bulk downloads. The layers button on the map switches source. Bridge options:
 
 | Symptom | Cause / fix |
 |---|---|
-| Radio chip says **no vehicle** | Check in order: air unit powered from the battery; TX/RX crossed on **TELEM2**; `MAV_0_CONFIG` = 102 and `SER_TEL2_BAUD` = **2000000**; H12 `radio.conf` = `/dev/ttyHS0` at **4000000**. Loopback test: jumper TX–RX on the air unit; data sent into the radio bridge must come back. |
+| Radio chip says **no vehicle** | Check in order: air unit powered from the battery; TX/RX crossed on the TELEM port; MAVLink enabled on that port; the handset's radio port (`radio_loopback_test.py`); the air unit's baud (`find_air_baud.py`; H12: `SER_TEL2_BAUD` = **2000000**). |
+| A bridge is not found automatically | Both devices on the same network and subnet? Some routers block broadcasts ("AP/client isolation"). Add the address by hand (app: "Wi-Fi bridge address"; GCS: Settings → Links). |
 | Battery always **0 %** | `BAT1_V_CHARGED` / `BAT1_V_EMPTY` set per pack instead of **per cell** (use 4.05 / 3.6). |
 | Some parameters missing (e.g. `MAV_1_CONFIG`) | Type the exact name in Params → "Read … from vehicle"; Load again. Lossy Wi-Fi causes it, the radio does not. |
 | Pixhawk not found on the Orin (no `/dev/ttyACM0`) | Use an Orin **USB-A** port, not USB-C (device mode on the devkit). `ls /dev/serial/by-id/`. |
@@ -358,16 +429,18 @@ bulk downloads. The layers button on the map switches source. Bridge options:
 ```
 python3 bridge/duallink_bridge.py --link NAME=SOURCE [--link ...] [options]
 
-SOURCE   serial:DEVICE:BAUD | serial:auto:BAUD | udpin:HOST:PORT | udpout:HOST:PORT | tcp:HOST:PORT
+SOURCE   serial:DEVICE:BAUD | serial:DEVICE:0 (any baud) | serial:auto (any port, any baud) | serial:auto:BAUD
+         udpin:HOST:PORT | udpout:HOST:PORT | tcp:HOST:PORT
 --probe                 scan serial ports (CRC-checked heartbeats) and MAVLink UDP ports, then exit
 --forward NAME=udpout:HOST:PORT   share a link with other local software (router)
 --name NAME             bridge name shown in the GCS        --port 8765   HTTP/WebSocket port
 --host 0.0.0.0          listen address                     --key SECRET  require ?key= on WebSockets
 --tile-cache DIR|off    map tile cache (~/.cache/duallink/tiles)   --no-tile-fetch   cache only
 --tile-source NAME=URL  add/override a tile source         --tiles DIR   offline tile sets
+--no-discovery          do not announce / find bridges    --discovery-port 8765   UDP discovery port
 -v                      verbose logging
 ```
-HTTP endpoints: `/` (GCS), `/api/bridge` (status JSON), `/link/NAME` (WebSocket),
+HTTP endpoints: `/` (GCS), `/api/bridge` (status JSON incl. `id` and discovered `peers`), `/link/NAME` (WebSocket),
 `/tiles/@SOURCE/z/x/y`, `/api/tiles/prefetch`.
 
 Security: anyone who can reach a bridge can command the vehicle. Use WPA2 Wi-Fi
@@ -383,7 +456,7 @@ python3 -m pytest -q          # 76 tests; the SITL/UI tests need PX4 SITL and Ch
 | Suite | Covers |
 |---|---|
 | `test_codec.py` | MAVLink encode/decode vs pymavlink (276 messages), chunked/garbage/corrupt input |
-| `test_bridge.py` | framing, serial (pty) both ways, probe, UDP router, key auth, HTTP/gzip, tile cache, serial latency |
+| `test_bridge.py` | framing, serial (pty) both ways, probe, `serial:auto` (port + baud, cached), discovery between bridges, UDP router, key auth, HTTP/gzip, tile cache, serial latency |
 | `test_core_sitl.py` | PX4 SITL with two links: discovery, RTT/loss, parameters, missions, modes, arm/takeoff, failover in flight |
 | `test_ui_sitl.py` | headless Chrome operator flow, every Setup tab, 640×360 handset layout |
 | `test_web_compat.py` | every script parses as ES2018 (Chrome 66) |
@@ -391,10 +464,11 @@ python3 -m pytest -q          # 76 tests; the SITL/UI tests need PX4 SITL and Ch
 Layout:
 ```
 web/          the GCS: index.html, css/, js/{lib,mavlink,core,ui,views}, vendor/leaflet, metadata/
-bridge/       duallink_bridge.py; android/ (H12: Termux setup, boot script, radio.conf); systemd/
+bridge/       duallink_bridge.py; android/ (handset: Termux setup, boot script, radio.conf,
+              handsets.conf presets, radio_loopback_test.py); systemd/
 android-app/  the Android app (Java, WebView): src/, AndroidManifest.xml, build.sh, DualLink-GCS.apk
 scripts/      setup_companion.sh (companion service + Wi-Fi), run_sitl_demo.sh
-tools/        gen_mavlink_defs.py + MAVLink XML (regenerates web/js/mavlink/defs.js)
+tools/        find_air_baud.py (air-unit baud finder), gen_mavlink_defs.py + MAVLink XML
 tests/        see above
 docs/         user_guide.md, dual_link.md, architecture.md, testing.md
 ```

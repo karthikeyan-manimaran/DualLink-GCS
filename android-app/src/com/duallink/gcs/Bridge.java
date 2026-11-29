@@ -40,6 +40,47 @@ final class Bridge {
 
     static boolean localRunning() { return reachable(LOCAL, 800); }
 
+    /** Find DualLink bridges on the local network: UDP broadcast "DUALLINK?" to
+     *  port 8765, bridges answer "DUALLINK!{json}" with their HTTP port. Returns
+     *  host:port strings in the order they answered (none on failure). */
+    static java.util.List<String> discover(Context ctx, int waitMs) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        java.net.DatagramSocket s = null;
+        try {
+            s = new java.net.DatagramSocket();
+            s.setBroadcast(true);
+            s.setSoTimeout(200);
+            byte[] q = "DUALLINK?".getBytes("UTF-8");
+            java.util.List<java.net.InetAddress> dst = new java.util.ArrayList<java.net.InetAddress>();
+            dst.add(java.net.InetAddress.getByName("255.255.255.255"));
+            try {   // directed broadcast of the Wi-Fi network (some routers drop 255.255.255.255)
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                android.net.DhcpInfo d = wm != null ? wm.getDhcpInfo() : null;
+                if (d != null && d.ipAddress != 0 && d.netmask != 0) {
+                    int b = (d.ipAddress & d.netmask) | ~d.netmask;
+                    byte[] a = { (byte) b, (byte) (b >> 8), (byte) (b >> 16), (byte) (b >> 24) };
+                    dst.add(java.net.InetAddress.getByAddress(a));
+                }
+            } catch (Exception ignored) { }
+            long end = System.currentTimeMillis() + waitMs;
+            for (java.net.InetAddress a : dst) s.send(new java.net.DatagramPacket(q, q.length, a, 8765));
+            byte[] buf = new byte[2048];
+            while (System.currentTimeMillis() < end) {
+                java.net.DatagramPacket p = new java.net.DatagramPacket(buf, buf.length);
+                try { s.receive(p); } catch (java.net.SocketTimeoutException e) { continue; }
+                String txt = new String(p.getData(), 0, p.getLength(), "UTF-8");
+                if (!txt.startsWith("DUALLINK!")) continue;
+                org.json.JSONObject j = new org.json.JSONObject(txt.substring(9));
+                String host = p.getAddress().getHostAddress() + ":" + j.optInt("port", 8765);
+                if (!out.contains(host)) out.add(host);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (s != null) s.close();
+        }
+        return out;
+    }
+
     static boolean termuxInstalled(Context ctx) {
         try {
             ctx.getPackageManager().getPackageInfo("com.termux", 0);

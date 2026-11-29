@@ -57,7 +57,7 @@ GCS.settings = (function () {
     gcsSysid: 255, gcsCompid: 190,
     bridges: [],                       // extra bridges "host:port" (the serving bridge is always used)
     links: {},                         // per link url: {enabled, priority, kind, label}
-    autoFailover: true, preferFast: true, preferredLink: 'auto',
+    autoFailover: true, preferFast: true, autoDiscover: true, preferredLink: 'auto',
     theme: 'dark', units: 'metric', speedUnits: 'm/s',
     layout: 'auto', autoFullscreen: true, showPfd: true,   // layout: auto | compact | full
     takeoffAlt: 10, gotoAlt: null, missionSpeed: 5,

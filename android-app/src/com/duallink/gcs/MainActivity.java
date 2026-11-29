@@ -50,7 +50,8 @@ import java.io.FileOutputStream;
 public class MainActivity extends Activity {
     private static final String PREFS = "duallink";
     private static final String KEY_WIFI_BRIDGES = "wifiBridges";
-    private static final String DEFAULT_WIFI_BRIDGES = "192.168.0.112:8765, 10.42.0.1:8765";
+    private static final String DEFAULT_WIFI_BRIDGES = "";            // empty: find bridges automatically
+    private static final String HOTSPOT_BRIDGE = "10.42.0.1:8765";     // companion running its own hotspot (NetworkManager)
     private static final int REQ_PERMS = 1, REQ_FILE = 2;
 
     private WebView web;
@@ -134,7 +135,11 @@ public class MainActivity extends Activity {
                 }
                 if (host == null) {                                  // phone, or the radio bridge failed
                     for (int round = 0; round < 3 && host == null; round++) {
-                        for (String b : wifiBridges()) {
+                        setStatus("Looking for DualLink bridges on this network…");
+                        java.util.List<String> cand = Bridge.discover(MainActivity.this, 1500);
+                        for (String b : wifiBridges()) if (!cand.contains(b)) cand.add(b);
+                        if (!cand.contains(HOTSPOT_BRIDGE)) cand.add(HOTSPOT_BRIDGE);
+                        for (String b : cand) {
                             setStatus("Trying " + b + " …");
                             if (Bridge.reachable(b, 2500)) { host = b; break; }
                         }
@@ -248,7 +253,7 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String version() { return "1.1"; }
+        public String version() { return "1.2"; }
     }
 
     /* ------------------------------------------------------------ overlay */
@@ -298,8 +303,8 @@ public class MainActivity extends Activity {
         e.setText(prefs().getString(KEY_WIFI_BRIDGES, DEFAULT_WIFI_BRIDGES));
         new AlertDialog.Builder(this)
             .setTitle("Drone Wi-Fi bridge(s)")
-            .setMessage("host:port of the drone's Wi-Fi bridge (companion computer), comma separated, tried in order. "
-                + "Orin on your router: its IP, e.g. 192.168.0.112:8765. Orin hotspot: 10.42.0.1:8765.")
+            .setMessage("Leave empty: bridges on this network are found automatically. Otherwise host:port of the drone's "
+                + "Wi-Fi bridge (companion computer), comma separated, e.g. 192.168.1.50:8765. 10.42.0.1:8765 (companion hotspot) is always tried.")
             .setView(e)
             .setPositiveButton("Save", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) {

@@ -15,7 +15,8 @@ Then open http://<bridge-host>:8765/ . The GCS discovers this bridge's links
 from /api/bridge and can also connect to links on other bridges (e.g. the H12
 page connects to its local RF bridge AND to the Jetson Wi-Fi bridge).
 
-Link sources:  serial:DEVICE:BAUD   udpin:HOST:PORT   udpout:HOST:PORT   tcp:HOST:PORT
+Link sources:  serial:DEVICE:BAUD   serial:auto (any port, any baud)   udpin:HOST:PORT   udpout:HOST:PORT   tcp:HOST:PORT
+Discovery:     bridges find each other by UDP broadcast (port 8765); the GCS connects to all of them
 Router role:   --forward NAME=udpout:127.0.0.1:14560  (copies the link to other local
                software and relays its replies, e.g. a companion app on the Jetson)
 Access:        --key SECRET  -> WebSocket clients must connect with ?key=SECRET
@@ -224,6 +225,43 @@ def probe_udp(ports=(14550, 14551, 14552, 14555, 14540), seconds=4.0, log=print)
     return found
 
 
+AUTO_CACHE = os.path.expanduser("~/.cache/duallink/serial_auto.json")
+
+
+def auto_serial(baud: int, name: str, devices=None):
+    """Find the serial port (and baud, if baud == 0) carrying MAVLink. Tries the
+    last result first (fast start), then every port at every baud. Raises if
+    nothing is found yet (e.g. the drone is still off): the link retries."""
+    tried = None
+    try:
+        with open(AUTO_CACHE) as fh:
+            c = json.load(fh).get(name)
+        if c and os.path.exists(c["dev"]) and (not baud or c["baud"] == baud) and (not devices or c["dev"] in devices):
+            tried = (c["dev"], c["baud"])
+            if probe_serial(devices=[c["dev"]], bauds=[c["baud"]], log=lambda m: log.debug(m)):
+                return c["dev"], c["baud"]
+    except Exception:
+        pass
+    found = probe_serial(devices=devices, bauds=[baud] if baud else None, log=lambda m: log.debug(m))
+    if not found:
+        raise ConnectionError("auto: no serial port carries MAVLink yet" + (f" at {baud} baud" if baud else "")
+                              + " (drone off or radio not linked?)" + (f"; last good was {tried[0]} @ {tried[1]}" if tried else ""))
+    dev, b, _ = found[0]
+    log.info("link %s: found MAVLink on %s @ %d", name, dev, b)
+    try:
+        os.makedirs(os.path.dirname(AUTO_CACHE), exist_ok=True)
+        data = {}
+        if os.path.exists(AUTO_CACHE):
+            with open(AUTO_CACHE) as fh:
+                data = json.load(fh)
+        data[name] = {"dev": dev, "baud": b}
+        with open(AUTO_CACHE, "w") as fh:
+            json.dump(data, fh)
+    except Exception:
+        pass
+    return dev, b
+
+
 # ----------------------------------------------------------------- links
 class ClientQueue:
     """Outgoing queue of one WebSocket client. A single sender task keeps the
@@ -278,8 +316,11 @@ class Link:
         self._rate = {"t": time.monotonic(), "rx": 0, "tx": 0, "rx_bps": 0.0, "tx_bps": 0.0}
         self.writer = None
         if self.kind == "serial":
-            dev, _, baud = rest.rpartition(":")
-            self.dev, self.baud = dev, int(baud)
+            if rest == "auto":                       # serial:auto = any port, any baud
+                self.dev, self.baud = "auto", 0
+            else:
+                dev, _, baud = rest.rpartition(":")
+                self.dev, self.baud = dev, int(baud)
         elif self.kind in ("udpin", "udpout", "tcp"):
             host, _, port = rest.rpartition(":")
             self.host, self.port = host, int(port)
@@ -355,22 +396,19 @@ class Link:
 
     async def _run_serial(self):
         import serial  # pyserial
-        dev = self.dev
-        if dev == "auto":
-            found = await self.loop.run_in_executor(None, lambda: probe_serial(bauds=[self.baud], log=lambda m: log.info(m)))
-            if not found:
-                raise ConnectionError(f"auto: no serial port carries MAVLink at {self.baud} baud")
-            dev = found[0][0]
-            log.info("link %s: auto-detected MAVLink on %s", self.name, dev)
-            self.spec = f"serial:{dev}:{self.baud} (auto)"
+        dev, baud = self.dev, self.baud
+        if dev == "auto" or not baud:                # any port and/or any baud
+            fixed = None if dev == "auto" else [dev]
+            dev, baud = await self.loop.run_in_executor(None, lambda: auto_serial(self.baud, self.name, fixed))
+            self.spec = f"serial:{dev}:{baud} (auto)"
         # Low latency: on POSIX the event loop is woken by the kernel the moment
         # bytes arrive (add_reader); there is no read timeout to wait out and no
         # thread hop. Elsewhere a thread reads whatever is waiting, 1 ms polls.
         posix = os.name == "posix" and hasattr(self.loop, "add_reader")
-        ser = serial.Serial(dev, self.baud, timeout=0 if posix else 0.001, write_timeout=1)
+        ser = serial.Serial(dev, baud, timeout=0 if posix else 0.001, write_timeout=1)
         self.connected, self.error = True, None
         self.writer = ser.write
-        log.info("link %s: serial %s @ %d open%s", self.name, dev, self.baud, " (event-driven)" if posix else "")
+        log.info("link %s: serial %s @ %d open%s", self.name, dev, baud, " (event-driven)" if posix else "")
         try:
             if posix:
                 fd = ser.fileno()
@@ -482,6 +520,103 @@ class UdpForward:
                 self.tr.sendto(frame)
             except Exception:
                 pass
+
+
+# --------------------------------------------------------------- discovery
+class Discovery:
+    """Finds other DualLink bridges on the local network and lets them find
+    this one, so nothing needs a fixed IP address. UDP broadcast on the
+    discovery port (default 8765): "DUALLINK?" is answered with
+    "DUALLINK!" + JSON {id, name, port, links, key_required}. Each bridge asks
+    every few seconds; the GCS reads the result from /api/bridge (peers) and
+    connects to them. The random id lets a bridge recognise itself and the GCS
+    recognise one bridge reached under two addresses."""
+
+    def __init__(self, bridge, port: int):
+        self.b, self.port = bridge, port
+        self.id = os.urandom(6).hex()
+        self.peers: Dict[str, dict] = {}
+        self.tr = self.ask_tr = None
+
+    def hello(self) -> bytes:
+        a = self.b.args
+        return b"DUALLINK!" + json.dumps({"duallink": 1, "id": self.id, "name": a.name, "port": a.port,
+                                          "links": list(self.b.links), "key_required": bool(a.key)}).encode()
+
+    async def start(self, loop):
+        disc = self
+
+        class P(asyncio.DatagramProtocol):
+            def datagram_received(self, data, addr):
+                disc.received(data, addr)
+
+        # listener: answers questions on the shared discovery port (several
+        # bridges on one host can share it: SO_REUSEADDR delivers broadcasts to all)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        try:
+            s.bind(("0.0.0.0", self.port))
+            s.setblocking(False)
+            self.tr, _ = await loop.create_datagram_endpoint(P, sock=s)
+        except OSError as e:
+            s.close()
+            log.warning("discovery: UDP port %d unavailable (%s); other bridges cannot find this one", self.port, e)
+        # asker: its own port, so answers come back to exactly this bridge
+        q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        q.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        q.bind(("0.0.0.0", 0))
+        q.setblocking(False)
+        self.ask_tr, _ = await loop.create_datagram_endpoint(P, sock=q)
+        loop.create_task(self._ask_loop())
+
+    def received(self, data: bytes, addr):
+        try:
+            if data.startswith(b"DUALLINK?") and self.tr is not None:
+                self.tr.sendto(self.hello(), addr)
+            elif data.startswith(b"DUALLINK!"):
+                info = json.loads(data[9:].decode())
+                if info.get("id") == self.id:
+                    return                                   # our own answer
+                host = f"{addr[0]}:{int(info['port'])}"
+                self.peers[host] = {"host": host, "id": info.get("id"), "name": info.get("name"),
+                                    "links": info.get("links", []), "key_required": info.get("key_required", False),
+                                    "seen": time.monotonic()}
+        except Exception:
+            pass
+
+    async def _ask_loop(self):
+        while True:
+            for dst in broadcast_addresses():
+                try:
+                    self.ask_tr.sendto(b"DUALLINK?", (dst, self.port))
+                except Exception:
+                    pass
+            now = time.monotonic()
+            for h in [h for h, p in self.peers.items() if now - p["seen"] > 60]:
+                del self.peers[h]
+            await asyncio.sleep(5 if not self.peers else 15)
+
+    def list(self):
+        now = time.monotonic()
+        return [dict({k: v for k, v in p.items() if k != "seen"}, age_s=round(now - p["seen"], 1)) for p in self.peers.values()]
+
+
+def broadcast_addresses():
+    """255.255.255.255 plus each interface's directed broadcast (from `ip`, if allowed)."""
+    out = ["255.255.255.255"]
+    try:
+        import subprocess
+        txt = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=2).stdout
+        for line in txt.splitlines():
+            p = line.split()
+            if "brd" in p and p[1] != "lo":
+                b = p[p.index("brd") + 1]
+                if b not in out:
+                    out.append(b)
+    except Exception:
+        pass
+    return out
 
 
 # ------------------------------------------------------------- map tiles
@@ -617,6 +752,7 @@ class Bridge:
         self._gz: Dict[str, tuple] = {}
         self.started = time.time()
         self.tilecache: Optional[TileCache] = None
+        self.discovery: Optional[Discovery] = None if args.no_discovery else Discovery(self, args.discovery_port)
         if args.tile_cache.lower() != "off":
             sources = {k: dict(v) for k, v in TILE_SOURCES.items()}
             for item in args.tile_source or []:                 # NAME=URL template (override / add)
@@ -675,7 +811,9 @@ class Bridge:
                 if os.path.exists(mp):
                     with open(mp) as fh:
                         tilesets.append({"name": n, **json.load(fh)})
-        return {"bridge": self.args.name, "version": VERSION, "uptime_s": round(time.time() - self.started),
+        return {"bridge": self.args.name, "id": self.discovery.id if self.discovery else None,
+                "peers": self.discovery.list() if self.discovery else [],
+                "version": VERSION, "uptime_s": round(time.time() - self.started),
                 "key_required": bool(self.args.key), "links": [l.status() for l in self.links.values()],
                 "tilesets": tilesets, "tilecache": self.tilecache.info() if self.tilecache else None,
                 "host": socket.gethostname()}
@@ -776,6 +914,8 @@ class Bridge:
             await f.start(loop)
             self.links[name].forwards.append(f)
         tasks = [loop.create_task(l.run()) for l in self.links.values()]
+        if self.discovery:
+            await self.discovery.start(loop)
         async with serve(self.ws_handler, self.args.host, self.args.port, process_request=self.process_request,
                          max_size=2 ** 20, ping_interval=10, ping_timeout=20, compression=None) as server:
             print(f"DualLink bridge '{self.args.name}' on port {self.args.port}; links: "
@@ -806,7 +946,7 @@ def local_addresses():
 def parse_args(argv=None):
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="DualLink GCS link bridge")
-    ap.add_argument("--link", action="append", help="NAME=serial:DEV:BAUD | serial:auto:BAUD | udpin:H:P | udpout:H:P | tcp:H:P")
+    ap.add_argument("--link", action="append", help="NAME=serial:DEV:BAUD | serial:auto | serial:auto:BAUD | udpin:H:P | udpout:H:P | tcp:H:P")
     ap.add_argument("--probe", action="store_true", help="scan serial ports for MAVLink and exit")
     ap.add_argument("--forward", action="append", help="NAME=udpout:HOST:PORT (router endpoint)")
     ap.add_argument("--name", default=socket.gethostname())
@@ -819,6 +959,8 @@ def parse_args(argv=None):
     ap.add_argument("--no-tile-fetch", action="store_true", help="serve only tiles already in the cache (never go online)")
     ap.add_argument("--tile-source", action="append", help="NAME=URL template {z}/{x}/{y} to add or override a tile source")
     ap.add_argument("--key", default=None, help="shared secret required by WebSocket clients")
+    ap.add_argument("--no-discovery", action="store_true", help="do not find / announce bridges on the LAN (UDP broadcast)")
+    ap.add_argument("--discovery-port", type=int, default=8765, help="UDP port for bridge discovery (default 8765)")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap.parse_args(argv)
 

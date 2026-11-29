@@ -277,3 +277,47 @@ def test_serial_latency_is_event_driven(pty_pair):
         assert lat[len(lat) // 2] < 0.015, lat                         # median well under the old 50 ms timeout
     finally:
         br.stop()
+
+
+def test_bridges_discover_each_other():
+    """Two bridges on one machine find each other by UDP broadcast and list the
+    other one (not themselves) under peers, with a distinct id."""
+    dport = Bridge_free_port()
+    a = Bridge("a", "udpin:127.0.0.1:0", extra=("--discovery-port", str(dport), "--name", "bridge-a"))
+    b = Bridge("b", "udpin:127.0.0.1:0", extra=("--discovery-port", str(dport), "--name", "bridge-b"))
+    try:
+        ia = ib = None
+        for _ in range(40):
+            ia = json.load(urllib.request.urlopen(f"http://{a.host}/api/bridge"))
+            ib = json.load(urllib.request.urlopen(f"http://{b.host}/api/bridge"))
+            if ia["peers"] and ib["peers"]:
+                break
+            time.sleep(0.5)
+        assert ia["id"] and ib["id"] and ia["id"] != ib["id"]
+        assert [p["id"] for p in ia["peers"]] == [ib["id"]], ia["peers"]
+        assert [p["id"] for p in ib["peers"]] == [ia["id"]], ib["peers"]
+        pa = ia["peers"][0]
+        assert pa["host"].endswith(":" + str(b.port)) and pa["links"] == ["b"]
+    finally:
+        a.stop(); b.stop()
+
+
+def test_serial_auto_finds_port_and_baud(pty_pair, tmp_path, monkeypatch):
+    """serial:auto finds the port and baud by itself and remembers them."""
+    master, path = pty_pair
+    monkeypatch.setattr(B, "AUTO_CACHE", str(tmp_path / "auto.json"))
+    stop = threading.Event()
+
+    def feeder():
+        while not stop.is_set():
+            os.write(master, mav_bytes(1))
+            time.sleep(0.1)
+    threading.Thread(target=feeder, daemon=True).start()
+    try:
+        monkeypatch.setattr(B, "all_serial_devices", lambda: [path])
+        dev, baud = B.auto_serial(0, "radio")
+        assert dev == path and baud in B.BAUDS
+        assert json.load(open(tmp_path / "auto.json"))["radio"] == {"dev": path, "baud": baud}
+        assert B.auto_serial(0, "radio") == (path, baud)              # cached path: same answer
+    finally:
+        stop.set()
