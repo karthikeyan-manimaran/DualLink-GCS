@@ -115,6 +115,17 @@ GCS.spd = function (v) {
 };
 GCS.download = function (name, data, mime) {
   var blob = data instanceof Blob ? data : new Blob([data], { type: mime || 'application/octet-stream' });
+  // Inside the DualLink Android app (WebView) browser downloads do not work:
+  // hand the file to the app, which saves it to Download/DualLink/.
+  if (window.DualLinkAndroid && window.DualLinkAndroid.saveFile) {
+    var rd = new FileReader();
+    rd.onload = function () {
+      var path = window.DualLinkAndroid.saveFile(name, String(rd.result).split(',')[1] || '');
+      GCS.toast(path ? 'Saved' : 'Save failed', path || name, path ? 'ok' : 'bad');
+    };
+    rd.readAsDataURL(blob);
+    return;
+  }
   var a = GCS.h('a', { href: URL.createObjectURL(blob), download: name });
   document.body.appendChild(a); a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);

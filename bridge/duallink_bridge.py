@@ -858,6 +858,8 @@ def main(argv=None):
         raise SystemExit("give at least one --link (or --probe)")
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
+    if not a.verbose:                     # one line per HTTP request is noise (and I/O on a handset)
+        logging.getLogger("websockets").setLevel(logging.WARNING)
     try:
         asyncio.run(Bridge(a).main())
     except KeyboardInterrupt:

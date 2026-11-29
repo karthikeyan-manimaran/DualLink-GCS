@@ -85,6 +85,15 @@ sudo bash scripts/setup_companion.sh          # auto-detects the Pixhawk on USB,
 then in Chrome `http://127.0.0.1:8765/?bridge=<drone-ip>:8765`. Full steps and
 limitations: [docs/dual_link.md](docs/dual_link.md).
 
+**Skydroid H12 app (recommended on the handset):** `android-app/DualLink-GCS.apk`
+(build it with `android-app/build.sh`). Opening the app starts the radio bridge in
+Termux if needed, disables Android's Wi-Fi power saving while it is open (100-600 ms
+less latency per packet) and shows the GCS full screen with the radio link and the
+drone's Wi-Fi bridge (address editable in the app). Files saved in the GCS go to
+`Download/DualLink/`. One-time setup on the H12: Termux with
+`allow-external-apps = true` in `~/.termux/termux.properties`, Termux:Boot opened
+once (starts the bridge at power-on), and the app's Termux permission allowed.
+
 **Laptop with a USB telemetry radio:**
 `python3 bridge/duallink_bridge.py --link usb=serial:/dev/ttyUSB0:57600`, then
 open `http://localhost:8765/`.

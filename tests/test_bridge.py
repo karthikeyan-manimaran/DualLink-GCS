@@ -116,8 +116,14 @@ def test_serial_link_both_directions(pty_pair):
     try:
         time.sleep(1.0)
         stop = threading.Event()
-        threading.Thread(target=lambda: [os.write(master, mav_bytes(1)) or time.sleep(0.1) for _ in range(30) if not stop.is_set()],
-                         daemon=True).start()
+
+        def feeder():                       # a vehicle sending ~10 frames/s for 3 s
+            for _ in range(30):
+                if stop.is_set():
+                    break
+                os.write(master, mav_bytes(1))
+                time.sleep(0.1)
+        threading.Thread(target=feeder, daemon=True).start()
         gcs = apm.MAVLink(None, srcSystem=255, srcComponent=190)
         cmd = gcs.command_long_encode(1, 1, 400, 0, 1, 0, 0, 0, 0, 0, 0).pack(gcs)
         got = ws_roundtrip(f"ws://{br.host}/link/ser", send=cmd, seconds=2.0)

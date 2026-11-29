@@ -57,7 +57,17 @@
   /* parameter-bound control */
   function pctl(name, label) {
     var P = GCS.vehicle.params;
-    if (!P.has(name)) return null;
+    if (!P.has(name)) {
+      if (P.state !== 'partial') return null;               // the vehicle has no such parameter
+      // the list download over a lossy link missed it: read it on demand
+      var ph = GCS.field(label || name, h('small', { class: 'dim' }, 'reading…'));
+      P.ensure(name).then(function (ok) {
+        var f = ok ? pctl(name, label) : null;
+        if (f && ph.parentNode) ph.parentNode.replaceChild(f, ph);
+        else if (ph.parentNode) ph.parentNode.removeChild(ph);
+      });
+      return ph;
+    }
     var md = P.meta[name] || {}, val = P.get(name);
     var input;
     if (md.values && !md.bitmask) {

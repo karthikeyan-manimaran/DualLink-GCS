@@ -61,7 +61,10 @@
     this.emit('state', this.state);
     var radio = function () { return GCS.links.primary && GCS.links.primary.kind === 'radio'; };
     var t0 = performance.now(); this._lastRx = t0;
-    var rounds = 0;
+    // Lossy links (radio: 5-15 % packet loss) lose dozens of parameters in the
+    // first pass. Keep re-requesting the missing ones as long as each round
+    // still makes progress; give up only after several rounds without any.
+    var idle = 0, lastN = 0;
     GCS.links.send('PARAM_REQUEST_LIST', { target_system: v.sysid, target_component: v.compid });
     this._loading = new Promise(function (resolve) {
       var timer = setInterval(function () {
@@ -69,15 +72,17 @@
         self.emit('progress', n, self.count);
         if (self.count && n >= self.count) return finish('complete');
         var stall = performance.now() - self._lastRx;
-        if (stall > (radio() ? 3000 : 1200)) {
-          if (rounds++ > 12) return finish('partial');
+        if (stall > (radio() ? 1500 : 1000)) {
+          idle = n > lastN ? 0 : idle + 1;
+          lastN = n;
+          if (idle > 8) return finish('partial');
           if (!self.count) {
             GCS.links.send('PARAM_REQUEST_LIST', { target_system: v.sysid, target_component: v.compid });
           } else {
             var have = {};
             Object.keys(self.values).forEach(function (k) { have[self.values[k].index] = 1; });
             var missing = [];
-            for (var i = 0; i < self.count && missing.length < (radio() ? 8 : 40); i++) if (!have[i]) missing.push(i);
+            for (var i = 0; i < self.count && missing.length < (radio() ? 24 : 60); i++) if (!have[i]) missing.push(i);
             missing.forEach(function (idx) {
               GCS.links.send('PARAM_REQUEST_READ', { target_system: v.sysid, target_component: v.compid, param_id: '', param_index: idx });
             });
@@ -132,9 +137,24 @@
     return null;
   };
 
+  /* make sure one parameter is known (read it on demand if the list download
+   * missed it, e.g. over a lossy radio link) */
+  ParamManager.prototype.ensure = function (name) {
+    if (this.has(name)) return Promise.resolve(true);
+    return this.read(name).then(function (r) { return !!r; });
+  };
+
   ParamManager.prototype.set = function (name, value) {
+    var self = this;
+    if (!this.has(name)) {
+      return this.ensure(name).then(function (ok) {
+        return ok ? self._set(name, value) : { ok: false, error: 'unknown parameter (vehicle did not answer)' };
+      });
+    }
+    return this._set(name, value);
+  };
+  ParamManager.prototype._set = function (name, value) {
     var self = this, v = this.v;
-    if (!this.has(name)) return Promise.resolve({ ok: false, error: 'unknown parameter' });
     var type = this.values[name].type;
     var raw = encodeVal(value, type, v.fw.bytewiseParams);
     var want = decodeVal(raw, type, v.fw.bytewiseParams);

@@ -89,6 +89,16 @@
         h('td', { class: 'mono' }, fmtVal(n)), h('td', { class: 'dim' }, md.short || '')));
     });
     tableEl.appendChild(t);
+    // a full name that the list download missed (lossy radio link): read it directly
+    if (s && /^[A-Z0-9_]{3,16}$/.test(s) && !P.has(s) && GCS.vehicle.connected()) {
+      tableEl.appendChild(h('div', { style: { padding: '10px' } },
+        h('button', { class: 'btn sm primary', onclick: function () {
+          this.disabled = true;
+          P.ensure(s).then(function (ok) {
+            if (ok) { renderAll(); edit(s); } else GCS.toast(s, 'the vehicle has no parameter with this name (or did not answer)', 'warn');
+          });
+        } }, GCS.icon('download'), 'Read ' + s + ' from vehicle')));
+    }
     if (rows.length > shown) tableEl.appendChild(h('div', { style: { padding: '10px' } },
       h('button', { class: 'btn sm', onclick: function () { shown += 500; renderTable(); } }, 'Show more (' + (rows.length - shown) + ')')));
   }
