@@ -172,8 +172,8 @@
   };
 
   /* ------------------------------------------------------- metadata */
-  ParamManager.prototype.loadMetadata = function (doc, source) {
-    var meta = {};
+  ParamManager.prototype.loadMetadata = function (doc, source, overlay) {
+    var meta = overlay ? Object.assign({}, this.meta) : {};
     if (doc && doc.parameters) {                                   // PX4 parameters.json
       doc.parameters.forEach(function (p) {
         meta[p.name] = { group: p.group, short: p.shortDesc, long: p.longDesc, units: p.units, min: p.min, max: p.max,
@@ -201,14 +201,39 @@
     return Object.keys(meta).length;
   };
 
+  /* Metadata: the bundled file first (instant), then - like QGroundControl -
+   * the vehicle's own metadata for its exact firmware and board (option lists
+   * such as MAV_1_CONFIG = TELEM 1/2/3, Ethernet, baud lists, bitmasks), read by
+   * the bridge from the autopilot (MAVLink FTP) and cached there. */
   ParamManager.prototype.autoMetadata = function () {
     var self = this;
     var file = this.v.fw.name === 'PX4' ? 'metadata/px4_parameters.json'
       : this.v.fw.name === 'ArduPilot' ? 'metadata/apm.pdef.json' : null;
-    if (!file || this.metaSource) return Promise.resolve(false);
-    return fetch(file).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(function (d) { return self.loadMetadata(d, file); })
-      .catch(function () { return false; });
+    if (!file) return Promise.resolve(false);
+    var bundled = this.metaSource ? Promise.resolve(true)
+      : fetch(file).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+          .then(function (d) { return self.loadMetadata(d, file); }).catch(function () { return false; });
+    return bundled.then(function () { return self.v.fw.name === 'PX4' && self.metaSource !== 'vehicle' ? self.vehicleMetadata() : false; });
+  };
+  ParamManager.prototype.vehicleMetadata = function (refresh) {
+    var self = this, tries = 0, l = GCS.links.primary;
+    if (!l || !l.bridge || this._metaReading) return Promise.resolve(false);
+    var name = l.url.split('/link/')[1].split('?')[0];
+    var url = 'http://' + l.bridge + '/api/param_metadata?link=' + encodeURIComponent(name) + (refresh ? '&refresh=1' : '');
+    this._metaReading = true;
+    this.emit('metadata-state', { state: 'fetching', got: 0, total: 0 });
+    return new Promise(function (resolve) {
+      var done = function (v) { self._metaReading = false; resolve(v); };
+      (function poll() {
+        fetch(tries ? url.replace('&refresh=1', '') : url, { cache: 'no-store' }).then(function (r) {
+          if (r.status === 200) return r.json().then(function (doc) { self.loadMetadata(doc, 'vehicle', true); done(true); });
+          return r.json().then(function (st) {
+            self.emit('metadata-state', st);
+            if (r.status === 202 && ++tries < 90) setTimeout(poll, 1500); else done(false);
+          });
+        }).catch(function () { if (++tries < 4) setTimeout(poll, 3000); else done(false); });
+      })();
+    });
   };
 
   ParamManager.prototype.group = function (name) {

@@ -27,6 +27,10 @@
     offs.push(P.on('progress', function (n, t) { if (P.state === 'loading') stateEl.textContent = 'Loading ' + n + ' / ' + (t || '?'); }));
     offs.push(P.on('state', function () { renderAll(); }));
     offs.push(P.on('metadata', function () { renderAll(); }));
+    offs.push(P.on('metadata-state', function (st) {
+      if (st.state === 'fetching') stateEl.textContent = 'Reading parameter descriptions from the vehicle… ' + (st.total ? Math.round(100 * st.got / st.total) + ' %' : '');
+      else if (st.state === 'failed') stateEl.textContent = 'Vehicle metadata not available (' + (st.error || 'error') + '); using the built-in descriptions';
+    }));
     offs.push(P.on('changed', function () { renderTable(); }));
     renderAll();
     if (P.state === 'idle' && GCS.vehicle.connected()) refresh();
@@ -45,7 +49,7 @@
   function renderAll() {
     var P = GCS.vehicle.params;
     stateEl.textContent = P.state === 'idle' ? 'Not loaded' : P.state + ': ' + P.list().length + ' parameters' +
-      (P.metaSource ? ' • metadata ' + P.metaSource.split('/').pop() : ' • no metadata');
+      (P.metaSource === 'vehicle' ? ' • descriptions from the vehicle' : P.metaSource ? ' • built-in descriptions' : ' • no descriptions');
     var groups = {};
     P.list().forEach(function (n) { var g = P.group(n); groups[g] = (groups[g] || 0) + 1; });
     GCS.clear(groupsEl);
@@ -115,6 +119,7 @@
       getVal = function () { var x = 0; GCS.$$('input[data-bit]', input).forEach(function (c) { if (c.checked) x |= 1 << +c.getAttribute('data-bit'); }); return x; };
     } else if (md.values) {
       input = h('select', { class: 'input wide' }, md.values.map(function (o) { return h('option', { value: o.value, selected: +o.value === +val }, o.value + ' – ' + o.description); }));
+      if (!md.values.some(function (o) { return +o.value === +val; })) input.insertBefore(h('option', { value: val, selected: true }, val + ' – (current value, not in the list)'), input.firstChild);
       getVal = function () { return parseFloat(input.value); };
     } else {
       input = h('input', { class: 'input wide', type: 'number', step: 'any', value: P.isFloat(name) ? +Number(val).toPrecision(7) : val });

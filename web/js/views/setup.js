@@ -311,23 +311,28 @@
   function motors() {
     var v = GCS.vehicle;
     var ok = h('input', { type: 'checkbox' });
-    var count = h('select', { class: 'input' }, [1, 2, 3, 4, 6, 8].map(function (n) { return h('option', { value: n, selected: n === 4 }, n + ' motors'); }));
+    // motor count from the vehicle type (MAV_TYPE): tri 3, quad 4, hexa 6, octo 8, coax 2, dodeca 12
+    var byType = { 2: 4, 3: 2, 13: 6, 14: 8, 15: 3, 29: 12 }, def = byType[v.s.type] || 4;
+    var count = h('select', { class: 'input' }, [1, 2, 3, 4, 6, 8, 12].map(function (n) { return h('option', { value: n, selected: n === def }, n + ' motors'); }));
     var grid = h('div', { class: 'motor-grid' });
     var dur = h('input', { class: 'input num', type: 'number', value: 2, min: 1, max: 10 });
     var c = card('Motor test', 'motor');
+    c.classList.add('wide');
     c.appendChild(h('div', { class: 'msg s2' }, 'REMOVE ALL PROPELLERS. Motors will spin. The vehicle must be disarmed.'));
-    c.appendChild(h('label', { class: 'check', style: { margin: '8px 0' } }, ok, 'Propellers are removed and the vehicle is secured'));
-    c.appendChild(h('div', { class: 'row wrap' }, count, GCS.field('Duration (s)', dur)));
+    c.appendChild(h('div', { class: 'motor-head' },
+      h('label', { class: 'check' }, ok, 'Propellers removed, vehicle secured'),
+      h('label', { class: 'motor-opt' }, h('span', { class: 'dim' }, 'Motors'), count),
+      h('label', { class: 'motor-opt' }, h('span', { class: 'dim' }, 'Duration (s)'), dur)));
     c.appendChild(grid);
     pane.appendChild(c);
     var build = function () {
       GCS.clear(grid);
       for (var i = 1; i <= +count.value; i++) (function (m) {
         var sl = h('input', { type: 'range', min: 0, max: 100, value: 10 });
-        var lbl = h('div', { class: 'dim' }, '10 %');
+        var lbl = h('span', { class: 'motor-pct' }, '10 %');
         sl.oninput = function () { lbl.textContent = sl.value + ' %'; };
-        grid.appendChild(h('div', { class: 'card' }, h('b', null, 'Motor ' + m), sl, lbl,
-          h('button', { class: 'btn sm', onclick: function () {
+        grid.appendChild(h('div', { class: 'card motor-card' }, h('div', { class: 'motor-top' }, h('b', null, 'Motor ' + m), lbl), sl,
+          h('button', { class: 'btn', onclick: function () {
             if (!ok.checked) return GCS.toast('Confirm propellers are removed', '', 'bad');
             if (v.s.armed) return GCS.toast('Disarm first', '', 'bad');
             v.motorTest(m, +sl.value, +dur.value).then(function (r) { GCS.result('Motor ' + m, r); });

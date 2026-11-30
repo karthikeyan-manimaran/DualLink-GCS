@@ -33,6 +33,7 @@ import logging
 import mimetypes
 import os
 import socket
+import struct
 import sys
 import time
 from http import HTTPStatus
@@ -307,6 +308,7 @@ class Link:
         self.kind, _, rest = spec.partition(":")
         self.clients: Dict[ServerConnection, ClientQueue] = {}
         self.forwards: List["UdpForward"] = []
+        self.listeners: list = []                  # callables(info, frame) for every MAVLink frame (metadata client)
         self.split = FrameSplitter()
         self.connected = False
         self.error: Optional[str] = None
@@ -343,6 +345,11 @@ class Link:
             if info:
                 for f in self.forwards:
                     f.send(frame)
+                for fn in self.listeners:
+                    try:
+                        fn(info, frame)
+                    except Exception as e:
+                        log.debug("listener: %s", e)
         if parts:
             blob = parts[0] if len(parts) == 1 else b"".join(parts)
             for c in list(self.clients.values()):
@@ -619,6 +626,235 @@ def broadcast_addresses():
     return out
 
 
+# ------------------------------------------- vehicle parameter metadata
+# Like QGroundControl: the autopilot (PX4 >= 1.13) keeps the parameter metadata
+# of its exact firmware and board (option lists such as MAV_1_CONFIG = TELEM 2,
+# bitmasks, units, ranges) as .json.xz on its flash. COMPONENT_METADATA gives
+# the URI of a "general" file that lists the parameter file; both are read with
+# MAVLink FTP and unpacked here (Python's lzma), then cached by checksum.
+MSG_COMMAND_LONG, MSG_FTP, MSG_COMP_META, MSG_COMP_INFO = 76, 110, 397, 395
+CRC_EXTRA = {76: 152, 110: 84, 397: 182, 395: 0}
+MSG_LEN = {76: 33, 110: 254, 397: 108, 395: 212}
+FTP_ACK, FTP_NAK = 128, 129
+FTP_TERMINATE, FTP_RESET, FTP_OPEN_RO, FTP_READ, FTP_BURST = 1, 2, 4, 5, 15
+FTP_ERR_EOF = 6
+META_CACHE = os.path.expanduser("~/.cache/duallink/metadata")
+
+
+def mav2_frame(seq, sysid, compid, msgid, payload):
+    p = payload.rstrip(b"\0") or b"\0"                  # MAVLink 2 trailing-zero truncation
+    hdr = bytes([0xFD, len(p), 0, 0, seq & 255, sysid, compid, msgid & 255, (msgid >> 8) & 255, msgid >> 16])
+    crc = _crc_x25(bytes([CRC_EXTRA[msgid]]), _crc_x25(hdr[1:] + p))
+    return hdr + p + struct.pack("<H", crc)
+
+
+def mav_payload(frame):
+    """(msgid, sysid, compid, payload padded to full length) of a CRC-valid frame we know, else None"""
+    if frame[0] == 0xFD:
+        n, hl = frame[1], 10
+        msgid = frame[7] | frame[8] << 8 | frame[9] << 16
+        sysid, compid = frame[5], frame[6]
+    else:
+        n, hl = frame[1], 6
+        msgid, sysid, compid = frame[5], frame[3], frame[4]
+    if msgid not in CRC_EXTRA or len(frame) < hl + n + 2:
+        return None
+    crc = _crc_x25(bytes([CRC_EXTRA[msgid]]), _crc_x25(frame[1:hl + n]))
+    if crc != (frame[hl + n] | frame[hl + n + 1] << 8):
+        return None
+    return msgid, sysid, compid, frame[hl:hl + n] + bytes(max(0, MSG_LEN[msgid] - n))
+
+
+class MetadataClient:
+    """Reads the vehicle's parameter metadata over one link (runs on demand)."""
+    SYSID, COMPID = 255, 191
+
+    def __init__(self, link: "Link"):
+        self.link = link
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.seq = 0
+        self.state = {"state": "idle", "got": 0, "total": 0, "error": None, "source": None}
+        self.doc: Optional[bytes] = None
+        self.task = None
+        link.listeners.append(self._frame)
+
+    def _frame(self, info, frame):
+        if info[2] in (MSG_FTP, MSG_COMP_META, MSG_COMP_INFO):
+            d = mav_payload(frame)
+            if d and d[1] == (self.link.vehicle or {}).get("sysid"):
+                if d[0] != MSG_FTP or (d[3][1] == self.SYSID and d[3][2] == self.COMPID):
+                    self.q.put_nowait(d)
+
+    def _send(self, msgid, payload):
+        self.seq += 1
+        self.link.write(mav2_frame(self.seq, self.SYSID, self.COMPID, msgid, payload))
+
+    async def _recv(self, want, timeout):
+        end = time.monotonic() + timeout
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                return None
+            try:
+                d = await asyncio.wait_for(self.q.get(), left)
+            except asyncio.TimeoutError:
+                return None
+            if d[0] == want:
+                return d
+
+    async def request_uri(self, sysid):
+        for _ in range(4):                                # COMMAND_LONG MAV_CMD_REQUEST_MESSAGE(397), then (395)
+            for mid in (MSG_COMP_META, MSG_COMP_INFO):
+                self._send(MSG_COMMAND_LONG, struct.pack("<7fHBBB", float(mid), 0, 0, 0, 0, 0, 0, 512, sysid, 1, 0))
+                d = await self._recv(mid, 1.5)
+                if d and mid == MSG_COMP_META:
+                    crc, uri = struct.unpack("<I", d[3][4:8])[0], d[3][8:108].split(b"\0")[0].decode(errors="replace")
+                    if uri:
+                        return uri, crc
+                if d and mid == MSG_COMP_INFO:
+                    crc, uri = struct.unpack("<I", d[3][4:8])[0], d[3][12:112].split(b"\0")[0].decode(errors="replace")
+                    if uri:
+                        return uri, crc
+        return None, None
+
+    # ---- MAVLink FTP
+    def _ftp(self, sysid, comp, opcode, session=0, offset=0, data=b"", size=None):
+        fseq = self.seq & 0xFFFF
+        hdr = struct.pack("<HBBBBBBI", fseq, session, opcode, len(data) if size is None else size, 0, 0, 0, offset)
+        body = (hdr + data).ljust(251, b"\0")
+        self._send(MSG_FTP, bytes([0, sysid, comp]) + body)
+
+    @staticmethod
+    def _ftp_parse(payload):
+        b = payload[3:]
+        seq, session, opcode, size, req, burst_done, _, offset = struct.unpack("<HBBBBBBI", b[:12])
+        return {"session": session, "op": opcode, "size": size, "req": req, "burst_done": burst_done, "offset": offset, "data": b[12:12 + size]}
+
+    async def ftp_read(self, sysid, comp, path):
+        r = None
+        for p in (path, "/" + path.lstrip("/")):
+            for _ in range(3):
+                self._ftp(sysid, comp, FTP_OPEN_RO, data=p.encode())
+                d = await self._recv(MSG_FTP, 2.0)
+                if d:
+                    r = self._ftp_parse(d[3])
+                    if r["req"] == FTP_OPEN_RO:
+                        break
+                    r = None
+            if r and r["op"] == FTP_ACK:
+                break
+            if r and r["op"] == FTP_NAK and r["data"][:1] == bytes([5]):    # no free session: reset, retry
+                self._ftp(sysid, comp, FTP_RESET)
+                await self._recv(MSG_FTP, 1.0)
+        if not r or r["op"] != FTP_ACK:
+            raise IOError(f"FTP: cannot open {path}")
+        session, total = r["session"], struct.unpack("<I", r["data"][:4].ljust(4, b"\0"))[0]
+        self.state.update(got=0, total=total)
+        chunks: Dict[int, bytes] = {}
+        got = lambda: sum(len(v) for v in chunks.values())
+        next_off = lambda: next((o for o in [0] + sorted(k + len(v) for k, v in chunks.items()) if o < total and o not in chunks), None)
+        try:
+            while got() < total:
+                off = next_off()
+                if off is None:
+                    break
+                self._ftp(sysid, comp, FTP_BURST, session=session, offset=off, size=239)
+                idle = 0
+                while True:
+                    d = await self._recv(MSG_FTP, 0.8)
+                    if not d:
+                        idle += 1
+                        break
+                    r = self._ftp_parse(d[3])
+                    if r["op"] == FTP_ACK and r["req"] in (FTP_BURST, FTP_READ) and r["size"]:
+                        chunks[r["offset"]] = r["data"]
+                        self.state["got"] = got()
+                        if r["burst_done"] or got() >= total:
+                            break
+                    elif r["op"] == FTP_NAK:
+                        break
+                if idle > 5:
+                    raise IOError("FTP: no data")
+        finally:
+            self._ftp(sysid, comp, FTP_TERMINATE, session=session)
+        data = b"".join(chunks[k] for k in sorted(chunks))
+        if len(data) < total:
+            raise IOError(f"FTP: got {len(data)} of {total} bytes")
+        return data[:total]
+
+    async def fetch(self):
+        import lzma
+        st = self.state
+        st.update(state="fetching", error=None, got=0, total=0)
+        try:
+            veh = self.link.vehicle
+            if not veh:
+                raise IOError("no vehicle on this link")
+            sysid = veh["sysid"]
+            uri, crc = await self.request_uri(sysid)
+            if not uri:
+                raise IOError("the autopilot does not offer component metadata (PX4 1.13+ needed)")
+            os.makedirs(META_CACHE, exist_ok=True)
+            idx_path = os.path.join(META_CACHE, "index.json")
+            idx = json.load(open(idx_path)) if os.path.exists(idx_path) else {}
+            cached = idx.get(f"{uri}|{crc}")
+            if cached and os.path.exists(os.path.join(META_CACHE, cached)):
+                self.doc = open(os.path.join(META_CACHE, cached), "rb").read()
+                st.update(state="ready", source="cache")
+                return
+
+            def path_comp(u):
+                rest = u[len("mftp://"):] if u.startswith("mftp://") else u
+                comp = 1
+                if rest.startswith("["):
+                    tag, _, rest = rest[1:].partition("]")
+                    for kv in tag.split(";"):
+                        if kv.startswith("comp="):
+                            comp = int(kv[5:])
+                return rest, comp
+
+            def unpack(name, data):
+                return lzma.decompress(data) if name.endswith(".xz") else data
+            p, comp = path_comp(uri)
+            general = json.loads(unpack(p, await self.ftp_read(sysid, comp, p)))
+            pm = next((m for m in general.get("metadataTypes", []) if m.get("type") == 1), None)
+            if not pm:
+                raise IOError("no parameter metadata listed by the autopilot")
+            raw = None
+            if pm.get("uri", "").startswith("mftp://"):
+                try:
+                    pp, pc = path_comp(pm["uri"])
+                    raw = unpack(pp, await self.ftp_read(sysid, pc, pp))
+                    st["source"] = "vehicle"
+                except Exception as e:
+                    log.info("metadata: FTP failed (%s), trying the fallback URL", e)
+            if raw is None and (pm.get("uriFallback") or pm.get("uri", "")).startswith("http"):
+                import urllib.request
+                u = pm.get("uriFallback") or pm["uri"]
+                data = await asyncio.get_running_loop().run_in_executor(None, lambda: urllib.request.urlopen(u, timeout=20).read())
+                raw = unpack(u.split("?")[0], data)
+                st["source"] = "internet"
+            if raw is None:
+                raise IOError("parameter metadata not readable")
+            json.loads(raw)                                   # must be JSON
+            name = f"params_{crc:08x}_{len(raw)}.json"
+            with open(os.path.join(META_CACHE, name), "wb") as fh:
+                fh.write(raw)
+            idx[f"{uri}|{crc}"] = name
+            with open(idx_path, "w") as fh:
+                json.dump(idx, fh)
+            self.doc = raw
+            st.update(state="ready")
+        except Exception as e:
+            st.update(state="failed", error=str(e))
+            log.info("metadata on link %s: %s", self.link.name, e)
+
+    def start(self):
+        if self.task is None or self.task.done():
+            self.state.update(state="fetching", error=None)
+            self.task = asyncio.get_running_loop().create_task(self.fetch())
+
+
 # ------------------------------------------------------------- map tiles
 TILE_SOURCES = {
     # bulk: may the operator pre-download an area for offline use (provider terms)
@@ -749,6 +985,7 @@ class Bridge:
         self.web_root = os.path.abspath(args.web)
         self.tiles = os.path.abspath(os.path.expanduser(args.tiles)) if args.tiles else None
         self.links: Dict[str, Link] = {}
+        self.metadata: Dict[str, "MetadataClient"] = {}
         self._gz: Dict[str, tuple] = {}
         self.started = time.time()
         self.tilecache: Optional[TileCache] = None
@@ -861,6 +1098,32 @@ class Bridge:
         except (KeyError, ValueError) as e:
             return self._response(400, json.dumps({"error": str(e)}).encode(), "application/json")
 
+    def _param_metadata(self, request) -> Response:
+        """GET /api/param_metadata?link=NAME[&refresh=1]: the vehicle's own parameter
+        metadata (200, JSON), or 202 + progress while it is being read."""
+        from urllib.parse import parse_qs, urlsplit
+        q = {k: v[0] for k, v in parse_qs(urlsplit(request.path).query).items()}
+        link = self.links.get(q.get("link", "")) or next(iter(self.links.values()), None)
+        if link is None:
+            return self._response(404, b'{"error": "no link"}', "application/json")
+        mc = self.metadata.get(link.name)
+        if mc is None:
+            mc = self.metadata[link.name] = MetadataClient(link)
+        if q.get("refresh"):
+            mc.doc = None
+        if mc.doc is not None and mc.state["state"] == "ready":
+            body = mc.doc
+            if "gzip" in request.headers.get("Accept-Encoding", ""):
+                if getattr(mc, "_gz_src", None) is not body:
+                    mc._gz, mc._gz_src = gzip.compress(body, 6), body
+                return self._response(200, mc._gz, "application/json", {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+            return self._response(200, body, "application/json")
+        st = mc.state["state"]
+        if st == "idle" or (st in ("failed", "ready") and (q.get("retry") or q.get("refresh"))):
+            mc.start()                                   # reading takes ~10-60 s; the GCS polls
+        return self._response(202 if mc.state["state"] == "fetching" else 503,
+                              json.dumps(mc.state).encode(), "application/json")
+
     async def process_request(self, conn: ServerConnection, request):
         path = request.path.split("?")[0]
         if path.startswith("/link/"):
@@ -874,6 +1137,8 @@ class Bridge:
             return self._response(200, json.dumps(self.info()).encode(), "application/json")
         if path == "/api/tiles/prefetch":
             return self._prefetch_api(request)
+        if path == "/api/param_metadata":
+            return self._param_metadata(request)
         if path.startswith("/tiles/@"):
             return await self._cached_tile(path)
         if path.startswith("/tiles/"):
