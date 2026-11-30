@@ -111,16 +111,22 @@ a { color: var(--accent); }
 .input.invalid { border-color: var(--bad); }
 .input.wide { width: 100%; }
 .input.num { width: 96px; text-align: right; }
-.field { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr) var(--ctl-w) var(--unit-w); grid-column-gap: 8px;
+  align-items: center; margin: 6px 0; }
 .field-label { color: var(--dim); font-size: 13px; padding-right: 10px; flex: 1 1 auto; }
-/* the control side of a field never pushes out of its card: long option texts
-   ("Return to closest safe point (home or rally point)") are cut with ...
-   in the closed dropdown and shown in full when it opens */
-.field > :not(.field-label) { flex: 0 0 auto; max-width: 62%; }
-.field > .field-label { min-width: 0; }                  /* the label wraps instead */
-.field .row { min-width: 0; flex-wrap: nowrap; }
-.field select.input { min-width: 130px; max-width: 100%; text-overflow: ellipsis; }
-.field .row > select.input { flex: 1 1 auto; }
+/* Every field is   label | box | unit   on a grid: all boxes in a card share
+   one column of the same width (aligned on both edges), units sit in their own
+   narrow column. Long labels wrap; long option texts are cut with ... in the
+   closed dropdown and shown in full when it opens. */
+:root { --ctl-w: 150px; --unit-w: 36px; }
+.field > .field-label { grid-column: 1; min-width: 0; padding-right: 0; }
+.field > .row { display: contents; }
+.field > :not(.field-label):not(.row):not(small), .field > .row > :first-child {
+  grid-column: 2; width: 100% !important; min-width: 0; max-width: none; margin: 0; box-sizing: border-box; }
+.field > .row > :not(:first-child) { grid-column: 3; margin: 0; font-size: 11px; line-height: 1.15; overflow-wrap: anywhere; }
+.field > small { grid-column: 1 / -1; }
+.field select.input { text-overflow: ellipsis; }
+.field > span:not(.field-label):not(.row) { text-align: right; }      /* plain values (e.g. sizes) */
 .field-v { display: flex; flex-direction: column; }
 .field-v span { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
 .check { display: inline-flex; align-items: center; cursor: pointer; }
@@ -138,7 +144,7 @@ a { color: var(--accent); }
 .page { padding: 16px; max-width: 1400px; }
 .page h1 { font-size: 20px; margin: 0 0 14px; }
 .page h2 { font-size: 15px; margin: 18px 0 8px; color: var(--dim); text-transform: uppercase; letter-spacing: .6px; }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); grid-gap: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); grid-gap: 14px; }
 .card { background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
 .card h3 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; }
 .card h3 .ico { margin-right: 8px; color: var(--accent); }
@@ -331,7 +337,7 @@ canvas.chart { width: 100%; height: 180px; display: block; background: var(--bg)
 .map-layers-btn { display: flex !important; align-items: center; justify-content: center; }
 .map-layers-btn .ico { width: 18px; height: 18px; color: #222; }
 
-.compact { --tb: 44px; --nav: 0px; --touch: 44px; }
+.compact { --tb: 44px; --nav: 0px; --touch: 44px; --ctl-w: 128px; --unit-w: 30px; }
 .compact, .compact body { font-size: 14px; }
 .compact #nav { display: none; }
 /* top bar */
@@ -435,7 +441,7 @@ canvas.chart { width: 100%; height: 180px; display: block; background: var(--bg)
 .compact .tabs { -webkit-overflow-scrolling: touch; }
 .compact .tabs button { min-height: 40px; padding: 0 11px; font-size: 13px; }
 .compact .tabs button .ico { width: 18px; height: 18px; margin-right: 5px; }
-.compact .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: 8px; align-items: start; }
+.compact .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: 8px; }
 .compact .cards > .card.wide, .compact .cards > .card:only-child { grid-column: 1 / -1; }
 .compact .card { padding: 8px 10px; border-radius: 8px; }
 .compact .card h3 { font-size: 14px; margin: 0 0 4px; }
@@ -443,10 +449,8 @@ canvas.chart { width: 100%; height: 180px; display: block; background: var(--bg)
 .compact .card p, .compact .card .dim { font-size: 12px; line-height: 1.35; margin: 3px 0; }
 .compact .kv { font-size: 13px; grid-gap: 3px 10px; }
 .compact .field { margin: 3px 0; }
-.compact .field-label { font-size: 13px; line-height: 1.2; padding-right: 8px; }
-.compact .field select.input { max-width: 150px; }
-.compact .field .row > * + * { margin-left: 4px; }
-.compact .field small { font-size: 11px; }
+.compact .field-label { font-size: 13px; line-height: 1.2; }
+.compact .field { grid-column-gap: 6px; }
 .compact .btn { min-height: 38px; padding: 0 12px; font-size: 13px; }
 .compact .btn.sm { min-height: 36px; font-size: 13px; padding: 0 10px; }
 .compact .input, .compact select.input { min-height: 38px; font-size: 14px; padding: 2px 8px; }
