@@ -173,11 +173,6 @@ Set them in **Params** (or QGroundControl), then reboot the Pixhawk.
 | `MAV_0_MODE` | 0 (Normal) | GCS stream set |
 | `MAV_0_RATE` | **4000** | bytes/s for this link. 4000 lets every stream run at full rate; the radio stays at ~28 ms round trip |
 | `MAV_1_CONFIG` | 0 (disabled) | or 101 (TELEM1) if the companion uses a UART; never the same port as `MAV_0_CONFIG` |
-| `BAT1_N_CELLS` | 6 | cells in series |
-| `BAT1_V_CHARGED` | **4.05** | volts **per cell**, not per pack (24.2 here gives 0 % forever) |
-| `BAT1_V_EMPTY` | **3.6** | volts **per cell** |
-| `BAT1_CAPACITY` | 8000 | mAh |
-| `BAT1_V_DIV` | match a multimeter | Setup → Power: adjust until the shown voltage equals the measured pack voltage |
 
 USB to the companion needs no parameter on PX4 1.14+ (MAVLink starts on USB
 automatically, mode Onboard). If PX4 refuses to arm with a "USB connected"
