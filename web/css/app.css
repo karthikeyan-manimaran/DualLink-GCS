@@ -113,6 +113,14 @@ a { color: var(--accent); }
 .input.num { width: 96px; text-align: right; }
 .field { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
 .field-label { color: var(--dim); font-size: 13px; padding-right: 10px; flex: 1 1 auto; }
+/* the control side of a field never pushes out of its card: long option texts
+   ("Return to closest safe point (home or rally point)") are cut with ...
+   in the closed dropdown and shown in full when it opens */
+.field > :not(.field-label) { flex: 0 0 auto; max-width: 62%; }
+.field > .field-label { min-width: 0; }                  /* the label wraps instead */
+.field .row { min-width: 0; flex-wrap: nowrap; }
+.field select.input { min-width: 130px; max-width: 100%; text-overflow: ellipsis; }
+.field .row > select.input { flex: 1 1 auto; }
 .field-v { display: flex; flex-direction: column; }
 .field-v span { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
 .check { display: inline-flex; align-items: center; cursor: pointer; }
